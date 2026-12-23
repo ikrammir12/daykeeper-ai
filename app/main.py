@@ -1,7 +1,110 @@
-from fastapi import FastAPI
+"""FastAPI entry point for Daykeeper Phase 1."""
 
-app=FastAPI()
+import logging
+
+from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from app.logging_config import configure_logging
+from app.schemas import ChatRequest, ChatResponse, VoiceResponse
+from app.services.llm_service import LLMServiceError, generate_response
+from app.services.voice_service import handle_voice_conversation
+from app.voice.errors import (
+    SpeechOutputError,
+    SpeechRecognitionError,
+    VoiceInputError,
+)
+
+configure_logging()
+logger = logging.getLogger(__name__)
+
+app = FastAPI(
+    title="Daykeeper API",
+    description="Phase 1: text chat and local voice interaction.",
+    version="0.1.0",
+)
+
 
 @app.get("/")
+def root():
+    """Simple welcome route."""
+    return {"message": "Welcome to Daykeeper"}
+
+
+@app.get("/health")
 def health_check():
-    return {'message':'welocme to daykeeper-ai'}
+    """Basic health check. It does not call Groq or access the microphone."""
+    return {"status": "healthy", "application": "Daykeeper"}
+
+
+@app.post("/api/chat", response_model=ChatResponse)
+def chat(request: ChatRequest):
+    """Accept text, send it to the LLM, and return a text response."""
+    try:
+        answer = generate_response(request.text)
+        return ChatResponse(response=answer)
+    except LLMServiceError as error:
+        logger.warning("Chat request could not be completed: %s", error)
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "llm_service_error", "message": str(error)},
+        ) from error
+
+
+@app.post("/api/voice", response_model=VoiceResponse)
+def voice_chat():
+    """Use the microphone and speakers on the computer running this API."""
+    try:
+        user_text, assistant_text = handle_voice_conversation()
+        return VoiceResponse(user_text=user_text, response=assistant_text)
+    except VoiceInputError as error:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "microphone_error", "message": str(error)},
+        ) from error
+    except SpeechRecognitionError as error:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "speech_recognition_error", "message": str(error)},
+        ) from error
+    except LLMServiceError as error:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "llm_service_error", "message": str(error)},
+        ) from error
+    except SpeechOutputError as error:
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "speech_output_error", "message": str(error)},
+        ) from error
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request, error: RequestValidationError):
+    """Return validation errors in a predictable JSON shape."""
+    return JSONResponse(
+        status_code=422,
+        content={
+            "error": {
+                "code": "validation_error",
+                "message": "The request data is invalid.",
+                "details": error.errors(),
+            }
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unexpected_error_handler(request, error: Exception):
+    """Log unexpected errors without exposing internal details to clients."""
+    logger.exception("Unhandled application error.")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": {
+                "code": "internal_server_error",
+                "message": "An unexpected server error occurred.",
+            }
+        },
+    )
