@@ -16,9 +16,10 @@ class Document(Base):
     )
 
     original_filename :Mapped[str]=mapped_column(String(100))
-    stroage_path : Mapped[str] = mapped_column(
-        nullable=False
-    )
+    storage_path: Mapped[str] = mapped_column(
+    "stroage_path",
+    nullable=False
+)
     content_type:Mapped[str] = mapped_column(
         nullable= False
     )
