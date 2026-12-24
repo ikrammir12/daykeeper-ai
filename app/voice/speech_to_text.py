@@ -1,26 +1,18 @@
 import speech_recognition as sr
-from microphone import list_to_user
-from ..app.main import get_text
+from .microphone import list_to_user
+def listen_and_transcribe():
+    recognizer = sr.Recognizer()
 
-#Convers microphone audio into text
-recongnizer = sr.Recognizer()
-STT_LANGUAGE = "en-US"
+    with sr.Microphone() as source:
+        print("Listening...")
+        audio = recognizer.listen(source)
 
-def text_to_speech():
-    audio = list_to_user()
+    try:
+        text = recognizer.recognize_google(audio)
+        return text
 
-    user_text = recongnizer.recognize_google(
-        audio,
-        language=STT_LANGUAGE
-    )
-    print("[You SAID]",user_text)
+    except sr.UnknownValueError:
+        return "Could not understand audio."
 
-    return user_text
-
-def get_response():
-    user_text = text_to_speech()
-    llm = get_text()
-
-    response=llm.invoke(user_text)
-
-    return response
+    except sr.RequestError as error:
+        return f"Recognition error: {error}"
