@@ -1,34 +1,26 @@
-"""Convert captured microphone audio into text."""
-
-import logging
-
 import speech_recognition as sr
+from microphone import list_to_user
+from ..app.main import get_text
 
-from app.voice.errors import SpeechRecognitionError
-from app.voice.microphone import capture_audio
+#Convers microphone audio into text
+recongnizer = sr.Recognizer()
+STT_LANGUAGE = "en-US"
 
-logger = logging.getLogger(__name__)
+def text_to_speech():
+    audio = list_to_user()
 
+    user_text = recongnizer.recognize_google(
+        audio,
+        language=STT_LANGUAGE
+    )
+    print("[You SAID]",user_text)
 
-def transcribe_audio(audio, language: str = "en-US") -> str:
-    """Send AudioData to Google's online speech recognition service."""
-    recognizer = sr.Recognizer()
+    return user_text
 
-    try:
-        text = recognizer.recognize_google(audio, language=language)
-        return text.strip()
-    except sr.UnknownValueError as error:
-        raise SpeechRecognitionError(
-            "I could not understand the audio. Please speak again."
-        ) from error
-    except sr.RequestError as error:
-        logger.exception("Speech recognition provider request failed.")
-        raise SpeechRecognitionError(
-            "The speech recognition service is unavailable. Check your internet connection."
-        ) from error
+def get_response():
+    user_text = text_to_speech()
+    llm = get_text()
 
+    response=llm.invoke(user_text)
 
-def listen_and_transcribe(language: str = "en-US") -> str:
-    """Capture audio, then convert it into text."""
-    audio = capture_audio()
-    return transcribe_audio(audio, language=language)
+    return response

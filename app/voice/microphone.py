@@ -1,35 +1,36 @@
-"""Capture audio from the microphone. This module does not call the LLM."""
-
-import logging
-
 import speech_recognition as sr
 
-from app.voice.errors import VoiceInputError
+recongnizer = sr.Recognizer()
 
-logger = logging.getLogger(__name__)
-
-
-def capture_audio(timeout: int = 5, phrase_time_limit: int = 15):
-    """Record one phrase and return SpeechRecognition's AudioData object."""
-    recognizer = sr.Recognizer()
+def list_to_user():
 
     try:
         with sr.Microphone() as source:
-            print("[Microphone] Adjusting for background noise...")
-            recognizer.adjust_for_ambient_noise(source, duration=0.5)
+            print("\n [Microphone] Listening...")
 
-            print("[Microphone] Listening. Speak now...")
-            audio = recognizer.listen(
+            #Addjusting the microphone sensitivity 
+
+            recongnizer.adjust_for_ambient_noise(
                 source,
-                timeout=timeout,
-                phrase_time_limit=phrase_time_limit,
+                duration=0.5
             )
-            return audio
 
-    except sr.WaitTimeoutError as error:
-        raise VoiceInputError("No speech was detected before the timeout.") from error
-    except (OSError, AttributeError) as error:
-        logger.exception("Microphone initialization or capture failed.")
-        raise VoiceInputError(
-            "Microphone is unavailable. Check its connection and Windows permissions."
-        ) from error
+            #Capture audio from microphone .
+            #wait for the 5 seconds 
+            #limit one spoken sentence to 15 seconds
+
+            audio = recongnizer.listen(
+                source,
+                timeout=5,
+                phrase_time_limit=15
+            )
+
+            return audio
+    except sr.WaitTimeoutError:
+        print("[Voice Error] No speech detected.")
+
+    except sr.UnknownValueError:
+        print("[Voice Error] Could not understand your speech")
+
+    except sr.RequestError as error:
+        print("[Voice Error] Speech recognition service unavalible")
