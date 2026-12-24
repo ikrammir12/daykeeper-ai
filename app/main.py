@@ -5,7 +5,7 @@ import logging
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-
+from app.api.document_routes import router as document_router
 from app.logging_config import configure_logging
 from app.schemas import ChatRequest, ChatResponse, VoiceResponse
 from app.services.llm_service import LLMServiceError, generate_response
@@ -15,7 +15,10 @@ from app.voice.errors import (
     SpeechRecognitionError,
     VoiceInputError,
 )
-
+from app.api.note_routes import router as note_router
+from app.api.memory_routes import router as memory_router
+from app.api.conversation_routes import router as conversation_router
+from app.api.message_routes import router as message_router
 configure_logging()
 logger = logging.getLogger(__name__)
 
@@ -24,8 +27,11 @@ app = FastAPI(
     description="Phase 1: text chat and local voice interaction.",
     version="0.1.0",
 )
-
-
+app.include_router(document_router)
+app.include_router(note_router)
+app.include_router(memory_router)
+app.include_router(conversation_router)
+app.include_router(message_router)
 @app.get("/")
 def root():
     """Simple welcome route."""
