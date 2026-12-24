@@ -9,9 +9,15 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = PROJECT_ROOT / ".env"
 
-# Load .env from the project root even if the command is run elsewhere.
 load_dotenv(ENV_FILE)
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()
+GROQ_MODEL = os.getenv(
+    "GROQ_MODEL",
+    "openai/gpt-oss-20b"
+).strip()
+
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+
+# Database configuration
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
