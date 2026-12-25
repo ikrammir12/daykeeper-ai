@@ -1,5 +1,5 @@
 from fastapi import HTTPException
-
+from app.voice.speech_to_text import listen_and_transcribe
 from app.schemas import TaskExtractionRequest
 from app.services.task_extraction_service import TaskExtractionService
 from app.services.llm_service import LLMServiceError
@@ -57,6 +57,63 @@ def get_tasks(
         "tasks": [task_response(task) for task in tasks]
     }
 
+# Create a task using a voice command
+@router.post("/from-voice")
+def create_task_from_voice(
+    owner_id: int,
+    db: Session = Depends(get_db)
+):
+    # Step 1: Listen and convert speech into text
+    spoken_text = listen_and_transcribe()
+
+    # Step 2: Handle speech recognition failures
+    if (
+        spoken_text == "Could not understand audio."
+        or spoken_text.startswith("Recognition error:")
+    ):
+        return {
+            "created": False,
+            "error": spoken_text
+        }
+
+    # Step 3: Extract task fields using Groq
+    try:
+        extracted = TaskExtractionService.extract_task(spoken_text)
+
+    except LLMServiceError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=str(error)
+        )
+
+    # Step 4: Ask for clarification if the command is ambiguous
+    if extracted.needs_clarification:
+        return {
+            "created": False,
+            "needs_clarification": True,
+            "question": extracted.clarification_question,
+            "spoken_text": spoken_text,
+            "extracted_fields": extracted.model_dump()
+        }
+
+    # Step 5: Save task to PostgreSQL
+    task = TaskService.create_task(
+        db=db,
+        owner_id=owner_id,
+        title=extracted.title,
+        description=extracted.description,
+        due_at=extracted.due_at,
+        priority=extracted.priority,
+        category=extracted.category
+    )
+
+    # Step 6: Return result
+    return {
+        "created": True,
+        "spoken_text": spoken_text,
+        "message": "Voice task created successfully",
+        "task": task_response(task)
+    }
 
 @router.get("/{task_id}")
 def get_task(
