@@ -19,6 +19,10 @@ from app.api.note_routes import router as note_router
 from app.api.memory_routes import router as memory_router
 from app.api.conversation_routes import router as conversation_router
 from app.api.message_routes import router as message_router
+from app.api.task_routes import router as task_router
+from app.api.goal_routes import router as goal_router
+from app.api.schedule_routes import router as schedule_router
+from app.api.daily_log_routes import router as daily_log_router
 configure_logging()
 logger = logging.getLogger(__name__)
 
@@ -32,6 +36,10 @@ app.include_router(note_router)
 app.include_router(memory_router)
 app.include_router(conversation_router)
 app.include_router(message_router)
+app.include_router(task_router)
+app.include_router(goal_router)
+app.include_router(schedule_router)
+app.include_router(daily_log_router)
 @app.get("/")
 def root():
     """Simple welcome route."""
