@@ -376,3 +376,151 @@ class ScheduleProposalRequest(BaseModel):
         if value.tzinfo is None:
             raise ValueError("Timezone information is required")
         return value
+# =====================================
+# REMINDER ENGINE
+# =====================================
+
+from datetime import time
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+class ReminderCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    due_at: datetime
+    message: str | None = None
+    timezone: str | None = None
+    recurrence_rule: str | None = None
+    channel: Literal["desktop", "console"] | None = None
+
+    @field_validator("title")
+    @classmethod
+    def clean_reminder_title(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Reminder title cannot be empty")
+        return value
+
+    @field_validator("due_at")
+    @classmethod
+    def reminder_due_at_must_be_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("due_at must include timezone information")
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_reminder_timezone(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as error:
+            raise ValueError("timezone must be a valid IANA timezone") from error
+        return value
+
+
+class ReminderUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    message: str | None = None
+    due_at: datetime | None = None
+    timezone: str | None = None
+    recurrence_rule: str | None = None
+    channel: Literal["desktop", "console"] | None = None
+
+    @field_validator("title")
+    @classmethod
+    def clean_optional_reminder_title(cls, value: str | None):
+        if value is None:
+            return value
+        value = value.strip()
+        if not value:
+            raise ValueError("Reminder title cannot be empty")
+        return value
+
+    @field_validator("due_at")
+    @classmethod
+    def optional_reminder_due_at_must_be_aware(cls, value):
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("due_at must include timezone information")
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_optional_reminder_timezone(cls, value):
+        if value is None:
+            return value
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as error:
+            raise ValueError("timezone must be a valid IANA timezone") from error
+        return value
+
+
+class ReminderFromTextRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("text")
+    @classmethod
+    def clean_reminder_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Reminder text cannot be empty")
+        return value
+
+
+class ReminderSnoozeRequest(BaseModel):
+    minutes: int = Field(gt=0, le=10080)
+
+
+class ReminderSettingsUpdateRequest(BaseModel):
+    timezone: str | None = None
+    default_channel: Literal["desktop", "console"] | None = None
+    quiet_hours_enabled: bool | None = None
+    quiet_hours_start: time | None = None
+    quiet_hours_end: time | None = None
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_settings_timezone(cls, value):
+        if value is None:
+            return value
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as error:
+            raise ValueError("timezone must be a valid IANA timezone") from error
+        return value
+
+
+class ReminderExtraction(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    message: str | None = None
+    due_at: datetime | None = None
+    timezone: str = "Asia/Karachi"
+    recurrence_rule: str | None = None
+    needs_clarification: bool = False
+    clarification_question: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def clean_extracted_reminder_title(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Reminder title cannot be empty")
+        return value
+
+    @field_validator("due_at")
+    @classmethod
+    def extracted_due_at_must_be_aware(cls, value):
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("Extracted due_at must include timezone information")
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_extracted_timezone(cls, value):
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as error:
+            raise ValueError("timezone must be a valid IANA timezone") from error
+        return value
