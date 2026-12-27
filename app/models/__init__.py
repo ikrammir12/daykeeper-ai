@@ -11,3 +11,6 @@ from app.models.milestone import Milestone
 from app.models.goal_progress_event import GoalProgressEvent
 from app.models.schedule_entry import ScheduleEntry
 from app.models.daily_log import DailyLog
+from app.models.reminder import Reminder
+from app.models.reminder_settings import ReminderSettings
+from app.models.notification_delivery import NotificationDelivery
