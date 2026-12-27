@@ -1,6 +1,8 @@
-"""FastAPI entry point for Daykeeper Phase 1."""
+"""FastAPI entry point for Daykeeper AI."""
 
+import asyncio
 import logging
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -23,13 +25,29 @@ from app.api.task_routes import router as task_router
 from app.api.goal_routes import router as goal_router
 from app.api.schedule_routes import router as schedule_router
 from app.api.daily_log_routes import router as daily_log_router
+from app.api.reminder_routes import router as reminder_router
+from app.services.reminder_scheduler import reminder_scheduler_loop
 configure_logging()
 logger = logging.getLogger(__name__)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Run the persistent reminder worker for the lifetime of the API."""
+    scheduler_task = asyncio.create_task(reminder_scheduler_loop())
+    app.state.reminder_scheduler_task = scheduler_task
+    try:
+        yield
+    finally:
+        scheduler_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await scheduler_task
+
 
 app = FastAPI(
     title="Daykeeper API",
     description="Phase 1: text chat and local voice interaction.",
-    version="0.1.0",
+    version="0.2.0",
+    lifespan=lifespan,
 )
 app.include_router(document_router)
 app.include_router(note_router)
@@ -40,6 +58,7 @@ app.include_router(task_router)
 app.include_router(goal_router)
 app.include_router(schedule_router)
 app.include_router(daily_log_router)
+app.include_router(reminder_router)
 @app.get("/")
 def root():
     """Simple welcome route."""
