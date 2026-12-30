@@ -10,6 +10,7 @@ from app.db.session import get_db
 
 # Import document service
 from app.services.document_service import DocumentService
+from app.services.approval_service import ApprovalService
 
 
 # Create document API router
@@ -123,23 +124,19 @@ def update_document(
     }
 
 
-# Endpoint for deleting a document
-@router.delete("/{document_id}")
+# Destructive document deletion requires an explicit approval decision.
+@router.delete("/{document_id}", status_code=202)
 def delete_document(
     document_id: int,
     owner_id: int,
     db: Session = Depends(get_db)
 ):
-
-    # Delete document through document service
-    DocumentService.delete_document(
-        db=db,
-        document_id=document_id,
-        owner_id=owner_id
+    approval = ApprovalService.request_document_deletion(
+        db=db, owner_id=owner_id, document_id=document_id
     )
-
-    # Return deletion confirmation
     return {
-        "message": "Document deleted successfully",
-        "document_id": document_id
+        "message": "Document deletion is waiting for your approval.",
+        "document_id": document_id,
+        "approval_id": approval.id,
+        "status": approval.status,
     }

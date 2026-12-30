@@ -24,6 +24,11 @@ class VoiceResponse(BaseModel):
     user_text: str
     response: str
 
+
+class AudioTranscriptionResponse(BaseModel):
+    transcript: str
+    model: str
+
 # ==============================
 # NOTE REQUEST SCHEMAS
 # ==============================
@@ -391,7 +396,7 @@ class ReminderCreateRequest(BaseModel):
     message: str | None = None
     timezone: str | None = None
     recurrence_rule: str | None = None
-    channel: Literal["desktop", "console"] | None = None
+    channel: Literal["desktop", "console", "in_app"] | None = None
 
     @field_validator("title")
     @classmethod
@@ -426,7 +431,7 @@ class ReminderUpdateRequest(BaseModel):
     due_at: datetime | None = None
     timezone: str | None = None
     recurrence_rule: str | None = None
-    channel: Literal["desktop", "console"] | None = None
+    channel: Literal["desktop", "console", "in_app"] | None = None
 
     @field_validator("title")
     @classmethod
@@ -475,7 +480,7 @@ class ReminderSnoozeRequest(BaseModel):
 
 class ReminderSettingsUpdateRequest(BaseModel):
     timezone: str | None = None
-    default_channel: Literal["desktop", "console"] | None = None
+    default_channel: Literal["desktop", "console", "in_app"] | None = None
     quiet_hours_enabled: bool | None = None
     quiet_hours_start: time | None = None
     quiet_hours_end: time | None = None
@@ -523,4 +528,145 @@ class ReminderExtraction(BaseModel):
             ZoneInfo(value)
         except (ZoneInfoNotFoundError, ValueError) as error:
             raise ValueError("timezone must be a valid IANA timezone") from error
+        return value
+
+
+# ==============================
+# PHASE 5: PERSONAL KNOWLEDGE BASE / RAG
+# ==============================
+
+class ConversationKnowledgeBaseRequest(BaseModel):
+    include_in_knowledge_base: bool
+
+
+class KnowledgeBaseSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=10)
+    source_type: Literal["document", "note", "conversation"] | None = None
+
+    @field_validator("query")
+    @classmethod
+    def validate_knowledge_query(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Search query cannot be empty")
+        return value
+
+
+class KnowledgeBaseAskRequest(KnowledgeBaseSearchRequest):
+    pass
+
+
+# =====================================
+# PHASE 6: LANGGRAPH ORCHESTRATION
+# =====================================
+
+class OrchestrationRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    conversation_id: int | None = Field(default=None, gt=0)
+
+    @field_validator("text")
+    @classmethod
+    def validate_orchestration_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Request text cannot be empty")
+        return value
+
+
+class OrchestrationResumeRequest(BaseModel):
+    response: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("response")
+    @classmethod
+    def validate_orchestration_response(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Clarification response cannot be empty")
+        return value
+
+
+# =====================================
+# PHASE 7: RESEARCH AUTOMATION
+# =====================================
+
+class ResearchCreateRequest(BaseModel):
+    query: str = Field(min_length=10, max_length=2000)
+    conversation_id: int | None = Field(default=None, gt=0)
+    max_sources: int = Field(default=8, ge=3, le=15)
+    include_web: bool = True
+    include_academic: bool = True
+    require_approval: bool = True
+
+    @field_validator("query")
+    @classmethod
+    def validate_research_query(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Research question cannot be empty")
+        return value
+
+    @field_validator("include_academic")
+    @classmethod
+    def validate_research_sources(cls, value: bool, info):
+        include_web = info.data.get("include_web", True)
+        if not include_web and not value:
+            raise ValueError("Enable at least one research source type")
+        return value
+
+
+class ResearchApprovalRequest(BaseModel):
+    approved: bool
+
+
+# =====================================
+# PHASE 9: HUMAN APPROVAL AND NOTIFICATIONS
+# =====================================
+
+from typing import Literal
+from datetime import datetime
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decision: Literal["approve", "reject", "edit_requested"]
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class ApprovalEditRequest(BaseModel):
+    payload: dict
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class BulkRescheduleApprovalRequest(BaseModel):
+    changes: list[dict] = Field(min_length=1, max_length=20)
+    conversation_id: int | None = Field(default=None, gt=0)
+
+    @field_validator("changes")
+    @classmethod
+    def validate_reschedule_changes(cls, value):
+        for item in value:
+            if not isinstance(item, dict):
+                raise ValueError("Each reminder change must be an object.")
+            reminder_id = item.get("reminder_id")
+            due_at = item.get("due_at")
+            if not isinstance(reminder_id, int) or reminder_id <= 0:
+                raise ValueError("Each reminder change needs a positive reminder_id.")
+            if not isinstance(due_at, str) or not due_at.strip():
+                raise ValueError("Each reminder change needs an ISO due_at value.")
+        return value
+
+
+class NotificationPreferencesUpdateRequest(BaseModel):
+    notifications_enabled: bool | None = None
+    in_app_enabled: bool | None = None
+    reminders_enabled: bool | None = None
+    research_enabled: bool | None = None
+    approvals_enabled: bool | None = None
+
+    @field_validator(
+        "notifications_enabled", "in_app_enabled", "reminders_enabled",
+        "research_enabled", "approvals_enabled"
+    )
+    @classmethod
+    def validate_preference_values(cls, value):
         return value
