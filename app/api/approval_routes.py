@@ -2,7 +2,11 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from langgraph.types import Command
+from sqlalchemy import select
 from sqlalchemy.orm import Session
+
+from app.models.approval_audit_log import ApprovalAuditLog
+from app.models.approval_request import ApprovalRequest
 
 from app.db.session import get_db
 from app.schemas import (
@@ -55,6 +59,23 @@ def _resume_linked_workflow(request: Request, db: Session, approval: dict, owner
 @router.get("")
 def list_approvals(owner_id: int, limit: int = 30, db: Session = Depends(get_db)):
     return {"approvals": ApprovalService.list(db, owner_id=owner_id, limit=limit)}
+
+
+@router.get("/audit")
+def list_audit_history(owner_id: int, limit: int = 30, db: Session = Depends(get_db)):
+    rows = db.execute(
+        select(ApprovalAuditLog, ApprovalRequest)
+        .join(ApprovalRequest, ApprovalRequest.id == ApprovalAuditLog.approval_request_id)
+        .where(ApprovalAuditLog.owner_id == owner_id, ApprovalRequest.owner_id == owner_id)
+        .order_by(ApprovalAuditLog.id.desc())
+        .limit(min(max(limit, 1), 100))
+    ).all()
+    return {"events": [
+        {"id": log.id, "approval_id": item.id, "event": log.event, "created_at": log.created_at,
+         "title": item.title, "decision": item.decision, "status": item.status,
+         "error": item.error_message}
+        for log, item in rows
+    ]}
 
 
 @router.get("/{approval_id}")
