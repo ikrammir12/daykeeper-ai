@@ -1,87 +1,151 @@
-import { FormEvent, useEffect, useState } from 'react';
-import { BookOpen, FileText, FolderOpen, MessageSquare, Plus, RefreshCw, Search, UploadCloud } from 'lucide-react';
+import { DragEvent, FormEvent, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { api, formatDate } from '../lib/api';
-import { Badge, Button, EmptyState, Input, InlineError, Loading, PageHeader, Panel, Select, Textarea } from '../components/ui';
+import { useNavigate } from 'react-router-dom';
+import Shell from '../components/Shell';
+import { Box, Empty, FormDialog, FormSpec, Icon, IconName, Modal } from '../components/ui';
+import { api, formatDate, formatDay } from '../lib/api';
+import { useAction, useData } from '../lib/data';
 import { useToast } from '../lib/toast';
 
-type DocumentItem = { id: number; filename: string; size_bytes: number; content_type: string };
-type Note = { id: number; title: string; content: string };
-type Conversation = { id: number; title: string; include_in_knowledge_base: boolean; updated_at?: string };
-type Source = { label: string; source_type: string; source_name: string; page_number?: number | null; section?: string | null; source_ref?: string };
+type Match = { chunk_id: string; text: string; source_type: string; source_id: number; source_name: string; page_number?: number | null; section?: string | null };
+type Item = { key: string; id: number; kind: string; name: string; type: string; at?: string; status?: string; ok?: boolean; pages?: number | null; body?: string; included?: boolean; size?: number };
+const CATS: [string, string, IconName][] = [['document', 'Documents', 'doc'], ['note', 'Notes', 'note'], ['memory', 'Saved Memories', 'memory'], ['conversation', 'Conversations', 'chat'], ['report', 'Research Reports', 'search']];
+const icon = (kind: string) => CATS.find(c => c[0] === kind)![2];
 
-export default function KnowledgePage() {
+export default function Knowledge() {
   const toast = useToast();
-  const [tab, setTab] = useState<'search' | 'files' | 'notes' | 'conversations'>('search');
-  const [documents, setDocuments] = useState<DocumentItem[]>([]);
-  const [notes, setNotes] = useState<Note[]>([]);
-  const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const navigate = useNavigate();
+  const { data, loading, error, reload } = useData<any>({ prefs: '/api/preferences', documents: '/api/documents', notes: '/api/notes', memories: '/api/memories', conversations: '/api/conversations', research: '/api/research/jobs?limit=50' });
+  const run = useAction(reload);
+  const [category, setCategory] = useState('document');
   const [query, setQuery] = useState('');
+  const [asked, setAsked] = useState('');
+  const [matches, setMatches] = useState<Match[]>([]);
   const [answer, setAnswer] = useState('');
-  const [sources, setSources] = useState<Source[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [sourceType, setSourceType] = useState('');
-  const [topK, setTopK] = useState('5');
-  const [file, setFile] = useState<File | null>(null);
-  const [noteForm, setNoteForm] = useState({ title: '', content: '' });
-  const [reindexing, setReindexing] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [selectedKey, setSelectedKey] = useState('');
+  const [related, setRelated] = useState<Match[]>([]);
+  const [form, setForm] = useState<FormSpec | null>(null);
+  const [reading, setReading] = useState<Item | null>(null);
+  const [over, setOver] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
 
-  async function load() {
-    setLoading(true); setError('');
-    const results = await Promise.allSettled([api.get<any>('/api/documents'), api.get<any>('/api/notes'), api.get<any>('/api/conversations')]);
-    if (results[0].status === 'fulfilled') setDocuments(results[0].value.documents || []);
-    if (results[1].status === 'fulfilled') setNotes(results[1].value.notes || []);
-    if (results[2].status === 'fulfilled') setConversations(results[2].value.conversations || []);
-    const failed = results.filter(x => x.status === 'rejected');
-    if (failed.length === results.length) setError('Knowledge base endpoints could not be reached.');
-    setLoading(false);
-  }
-  useEffect(() => { void load(); }, []);
+  const reports = (data.research?.jobs || []).filter((j: any) => j.status === 'approved');
+  const items: Record<string, Item[]> = {
+    document: (data.documents?.documents || []).map((d: any) => ({ key: `document-${d.id}`, id: d.id, kind: 'document', name: d.filename, type: d.filename.split('.').pop().toUpperCase(), at: d.created_at, pages: d.page_count, size: d.size_bytes, ok: !!d.indexed_at, status: d.indexed_at ? 'Indexed' : 'Not indexed yet' })),
+    note: (data.notes?.notes || []).map((n: any) => ({ key: `note-${n.id}`, id: n.id, kind: 'note', name: n.title, type: 'Note', at: n.created_at, body: n.content })),
+    memory: (data.memories?.memories || []).map((n: any) => ({ key: `memory-${n.id}`, id: n.id, kind: 'memory', name: n.title, type: 'Memory', at: n.created_at, body: n.content })),
+    conversation: (data.conversations?.conversations || []).map((c: any) => ({ key: `conversation-${c.id}`, id: c.id, kind: 'conversation', name: c.title, type: 'Conversation', at: c.updated_at, included: c.include_in_knowledge_base, ok: c.include_in_knowledge_base, status: c.include_in_knowledge_base ? 'In search' : 'Excluded' })),
+    report: reports.map((j: any) => ({ key: `report-${j.id}`, id: j.id, kind: 'report', name: j.query, type: 'Report', at: j.created_at, ok: j.indexed_in_knowledge_base, status: j.indexed_in_knowledge_base ? 'Indexed' : 'Not indexed yet' })),
+  };
+  const every = Object.values(items).flat();
+  const selected = every.find(i => i.key === selectedKey) || items[category][0];
+  const recent = [...every].sort((a, b) => Date.parse(b.at || '') - Date.parse(a.at || '')).slice(0, 3);
+  const search = (text: string, top_k: number) => api.post<{ matches: Match[] }>('/api/knowledge-base/search', { query: text, top_k, source_type: data.prefs?.knowledge_source && data.prefs.knowledge_source !== 'all' ? data.prefs.knowledge_source : null });
 
-  async function uploadFile(e: FormEvent) {
-    e.preventDefault(); if (!file) return;
-    try { const form = new FormData(); form.append('file', file); const result = await api.upload<any>('/api/documents/upload', form); toast(`Uploaded ${result.filename || file.name}. Re-index to make it searchable.`, 'success'); setFile(null); await load(); }
-    catch (err) { toast(err instanceof Error ? err.message : 'Upload failed.', 'error'); }
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!query.trim()) return;
+    setBusy('search'); setAnswer('');
+    await run(async () => { setMatches((await search(query, 5)).matches); setAsked(query); });
+    setBusy('');
   }
-  async function createNote(e: FormEvent) {
-    e.preventDefault();
-    try { await api.post('/api/notes', noteForm); toast('Note saved. Re-index to include it in semantic search.', 'success'); setNoteForm({ title: '', content: '' }); await load(); }
-    catch (err) { toast(err instanceof Error ? err.message : 'Could not save note.', 'error'); }
+  async function summarise() {
+    setBusy('answer');
+    await run(async () => setAnswer((await api.post<any>('/api/knowledge-base/ask', { query: asked, top_k: 5, source_type: null })).answer));
+    setBusy('');
   }
-  async function runReindex() {
-    setReindexing(true);
-    try { const result = await api.post<any>('/api/knowledge-base/reindex', {}); toast(`Knowledge index rebuilt: ${result.chunks ?? 0} chunks.`, 'success'); }
-    catch (err) { toast(err instanceof Error ? err.message : 'Re-index failed.', 'error'); }
-    finally { setReindexing(false); }
+  async function upload(files: FileList | null) {
+    for (const file of Array.from(files || [])) {
+      const body = new FormData();
+      body.append('file', file);
+      await run(() => api.upload('/api/documents/upload', body), `Uploaded ${file.name}. Rebuild the index to search it.`);
+    }
+    if (picker.current) picker.current.value = '';
   }
-  async function askKnowledge(e: FormEvent) {
-    e.preventDefault(); setSearching(true); setAnswer(''); setSources([]);
-    try { const result = await api.post<any>('/api/knowledge-base/ask', { query, top_k: Number(topK), source_type: sourceType || null }); setAnswer(result.answer || 'No answer was returned.'); setSources(result.sources || []); }
-    catch (err) { toast(err instanceof Error ? err.message : 'Knowledge search failed.', 'error'); }
-    finally { setSearching(false); }
+  async function rebuild() {
+    setBusy('index');
+    await run(async () => { const r = await api.post<any>('/api/knowledge-base/reindex', {}); toast(`Index rebuilt: ${r.chunks ?? 0} passages`, 'success'); });
+    setBusy('');
   }
-  async function toggleConversation(item: Conversation) {
-    try { await api.patch(`/api/conversations/${item.id}/knowledge-base`, { include_in_knowledge_base: !item.include_in_knowledge_base }); toast(item.include_in_knowledge_base ? 'Conversation removed from the index selection.' : 'Conversation selected. Re-index to include it.', 'success'); await load(); }
-    catch (err) { toast(err instanceof Error ? err.message : 'Could not update conversation selection.', 'error'); }
+  function select(item: Item) {
+    setSelectedKey(item.key); setRelated([]);
+    void search(item.name, 8).then(r => setRelated(r.matches.filter(m => !(m.source_type === item.kind && m.source_id === item.id)).slice(0, 3))).catch(() => undefined);
   }
-  async function requestDeleteDocument(id: number) {
-    if (!window.confirm('Request permanent deletion? Daykeeper will create an approval request first.')) return;
-    try { const result = await api.delete<any>(`/api/documents/${id}`); toast(`Deletion is waiting for approval #${result.approval_id}.`, 'info'); }
-    catch (err) { toast(err instanceof Error ? err.message : 'Could not request deletion.', 'error'); }
-  }
+  const create = () => {
+    const memory = category === 'memory';
+    setForm({ title: memory ? 'Save a memory' : 'New note', submit: memory ? 'Save memory' : 'Save note', fields: [{ name: 'title', label: 'Title', required: true }, { name: 'content', label: 'Content', type: 'textarea', required: true }],
+      onSubmit: v => run(() => api.post(memory ? '/api/memories' : '/api/notes', v), 'Saved') });
+  };
+  const remove = (item: Item) => {
+    if (!window.confirm(item.kind === 'document' ? 'Request deletion? It will wait for your approval.' : `Delete "${item.name}"?`)) return;
+    void run(() => api.delete(`/api/${{ document: 'documents', note: 'notes', memory: 'memories' }[item.kind]}/${item.id}`), item.kind === 'document' ? 'Waiting in Approvals' : 'Deleted');
+  };
+  const drag = { onDragOver: (e: DragEvent) => { e.preventDefault(); setOver(true); }, onDragLeave: () => setOver(false), onDrop: (e: DragEvent) => { e.preventDefault(); setOver(false); void upload(e.dataTransfer.files); } };
 
-  return <>
-    <PageHeader title="Knowledge base" description="Your saved documents, notes and selected conversations, searchable by meaning." action={<Button variant="secondary" onClick={() => void runReindex()} disabled={reindexing}><RefreshCw size={16} className={reindexing ? 'spin' : ''}/> {reindexing ? 'Re-indexing…' : 'Rebuild index'}</Button>} />
-    {error && <InlineError message={error}/>}
-    <div className="section-tabs">{([['search','Ask & search'],['files','Documents'],['notes','Notes'],['conversations','Conversations']] as const).map(([key,label]) => <button key={key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}</div>
-    {loading ? <Loading/> : <>
-      {tab === 'search' && <div className="knowledge-search-layout"><Panel title="Ask your saved knowledge" subtitle="Answers are grounded in retrieved chunks and include source references."><form className="form-stack" onSubmit={askKnowledge}><Textarea label="What do you want to know?" rows={3} value={query} onChange={e => setQuery(e.target.value)} placeholder="What did I save about my project architecture?" required/><div className="field-row"><Select label="Source type" value={sourceType} onChange={e => setSourceType(e.target.value)}><option value="">All sources</option><option value="document">Documents</option><option value="note">Notes</option><option value="conversation">Conversations</option></Select><Select label="Sources to retrieve" value={topK} onChange={e => setTopK(e.target.value)}><option value="3">3</option><option value="5">5</option><option value="8">8</option><option value="10">10</option></Select></div><Button type="submit" disabled={!query.trim() || searching}><Search size={16}/> {searching ? 'Searching…' : 'Ask Daykeeper'}</Button></form></Panel><div className="stack-gap"><Panel title="Answer" subtitle="Grounded response from your own indexed content">{searching ? <Loading label="Retrieving relevant knowledge…"/> : answer ? <div className="markdown-content"><ReactMarkdown>{answer}</ReactMarkdown></div> : <EmptyState icon={<BookOpen size={22}/>} title="Your answer will appear here" description="Ask a question to retrieve relevant documents, notes and selected conversations."/>}</Panel>{sources.length > 0 && <Panel title="References" subtitle="Sources returned by the knowledge service"><div className="stack-list">{sources.map((source, index) => <div className="source-row" key={`${source.label}-${index}`}><span className="source-label">{source.label}</span><div className="list-main"><strong>{source.source_name}</strong><span>{source.source_type}{source.page_number ? ` · Page ${source.page_number}` : ''}{source.section ? ` · ${source.section}` : ''}</span></div><Badge>{source.source_type}</Badge></div>)}</div></Panel>}</div></div>}
-      {tab === 'files' && <div className="content-two-column"><Panel title="Your documents" subtitle={`${documents.length} uploaded files · PDF, DOCX and TXT`}>{documents.length ? <div className="stack-list">{documents.map(doc => <div className="list-row" key={doc.id}><div className="list-icon blue-soft"><FileText size={17}/></div><div className="list-main"><strong>{doc.filename}</strong><span>{formatSize(doc.size_bytes)} · {doc.content_type}</span></div><button className="icon-button subtle-danger" title="Request deletion" onClick={() => void requestDeleteDocument(doc.id)}>×</button></div>)}</div> : <EmptyState icon={<FolderOpen size={22}/>} title="No documents uploaded" description="Add a PDF, Word document or text file to your knowledge base."/>}</Panel><Panel title="Upload a document" subtitle="Files are stored as originals; Chroma stores the searchable index"><form className="form-stack" onSubmit={uploadFile}><label className="upload-zone"><UploadCloud size={28}/><strong>{file?.name || 'Choose a document'}</strong><span>PDF, DOCX or TXT · maximum 10 MB</span><input type="file" accept=".pdf,.docx,.txt,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={e => setFile(e.target.files?.[0] || null)}/></label><Button type="submit" disabled={!file}><UploadCloud size={16}/> Upload file</Button><p className="field-note">After uploading, use “Rebuild index” to make this file searchable.</p></form></Panel></div>}
-      {tab === 'notes' && <div className="content-two-column"><Panel title="Saved notes" subtitle={`${notes.length} notes stored in PostgreSQL`}>{notes.length ? <div className="note-grid">{notes.map(note => <article className="note-card" key={note.id}><div className="note-card-icon"><FileText size={17}/></div><h3>{note.title}</h3><p>{note.content}</p></article>)}</div> : <EmptyState icon={<FileText size={22}/>} title="No notes yet" description="Create a note to keep information close at hand."/>}</Panel><Panel title="Create a note" subtitle="Save information to your personal library"><form className="form-stack" onSubmit={createNote}><Input label="Title" placeholder="Note title" value={noteForm.title} onChange={e => setNoteForm(v => ({ ...v, title: e.target.value }))} required/><Textarea label="Content" rows={8} placeholder="Write or paste your note…" value={noteForm.content} onChange={e => setNoteForm(v => ({ ...v, content: e.target.value }))} required/><Button type="submit" disabled={!noteForm.title.trim() || !noteForm.content.trim()}><Plus size={16}/> Save note</Button><p className="field-note">Rebuild the index after saving to include new notes in semantic retrieval.</p></form></Panel></div>}
-      {tab === 'conversations' && <Panel title="Select conversations for knowledge search" subtitle="Only selected conversations are included when the vector index is rebuilt.">{conversations.length ? <div className="stack-list">{conversations.map(item => <div className="list-row" key={item.id}><div className="list-icon violet-soft"><MessageSquare size={17}/></div><div className="list-main"><strong>{item.title || `Conversation ${item.id}`}</strong><span>{item.updated_at ? `Updated ${formatDate(item.updated_at)}` : `Conversation #${item.id}`}</span></div><label className="switch-label"><input type="checkbox" checked={item.include_in_knowledge_base} onChange={() => void toggleConversation(item)}/><span>Include</span></label></div>)}</div> : <EmptyState icon={<MessageSquare size={22}/>} title="No conversations saved" description="Start a chat with Daykeeper, then choose which conversations should be searchable."/>}</Panel>}
-    </>}
-  </>;
+  return <Shell title="Knowledge Base">
+    <main className="prod kb">
+      <div className="ph">
+        <div><h1>My Knowledge</h1><p className="sub">Everything you’ve saved, organized and remembered.</p></div>
+        <div className="acts"><button className="goal" disabled={busy === 'index'} onClick={() => void rebuild()}><Icon name="loop" size={14} />{busy === 'index' ? 'Rebuilding…' : 'Rebuild Knowledge Index'}</button><button className="create" onClick={() => picker.current?.click()}><Icon name="upload" />Upload Document</button></div>
+      </div>
+      <input ref={picker} type="file" hidden multiple accept=".pdf,.docx,.txt" onChange={e => void upload(e.target.files)} />
+      {error && <p className="err">{error}</p>}
+      <form className="sr" onSubmit={submit}><Icon name="search" /><input type="search" aria-label="Search your knowledge" placeholder="Search your knowledge by meaning..." value={query} onChange={e => setQuery(e.target.value)} /><button disabled={busy === 'search'}>{busy === 'search' ? 'Searching…' : 'Search'}</button></form>
+      <div className="cts">{CATS.map(([key, name, ic]) => <button key={key} className="ct" aria-pressed={category === key} style={category === key ? { borderColor: '#8B5CF6', color: '#fff' } : undefined} onClick={() => setCategory(key)}><Icon name={ic} size={15} />{name}<b>{items[key].length}</b></button>)}</div>
+      <div className="up">
+        <button className={`drop ${over ? 'over' : ''}`} onClick={() => picker.current?.click()} {...drag}><Icon name="upload" size={28} /><strong>Drop documents here</strong><small>PDF, DOCX or TXT<br />or click to browse</small></button>
+        <Box title={asked ? `AI SEARCH RESULTS · “${asked}”` : 'AI SEARCH RESULTS'}>
+          <div className="scroll">
+            {answer && <div className="md"><ReactMarkdown>{answer}</ReactMarkdown></div>}
+            {matches.map((m, i) => <div className="hit" key={m.chunk_id}>“{m.text.slice(0, 220)}{m.text.length > 220 ? '…' : ''}”<small><span>{m.source_name}{m.page_number ? ` · Page ${m.page_number}` : m.section ? ` · ${m.section}` : ''}</span><span className="ref">Source [{i + 1}]</span></small></div>)}
+            {!matches.length && <Empty>{asked ? 'No matching passages. Rebuild the index if you added something new.' : 'Search to see passages from your saved knowledge.'}</Empty>}
+          </div>
+          {matches.length > 0 && <button className="btn" disabled={busy === 'answer'} onClick={() => void summarise()}>{busy === 'answer' ? 'Writing…' : 'Write an answer from these sources'}</button>}
+        </Box>
+      </div>
+      <section>
+        <div className="legend"><h2>DOCUMENT LIBRARY · {CATS.find(c => c[0] === category)![1].toUpperCase()}</h2>{(category === 'note' || category === 'memory') && <button className="btn" onClick={create}>Add {category}</button>}</div>
+        <div className="lib scroll">
+          {items[category].map(i => <button className={`dc ${selected?.key === i.key ? 'sel' : ''}`} key={i.key} onClick={() => select(i)}>
+            <span className="chip"><Icon name={icon(i.kind)} size={16} /></span><p>{i.name}</p>
+            <small>{i.type}{i.pages ? ` · ${i.pages} pages` : ''}</small><small>{i.kind === 'document' ? 'Uploaded' : 'Saved'} {formatDay(i.at)}</small>
+            {i.status && <small className={i.ok ? 'ok' : 'wip'}>● {busy === 'index' && !i.ok ? 'Indexing…' : i.status}</small>}
+          </button>)}
+        </div>
+        {!items[category].length && <Empty>{loading ? 'Loading…' : 'Nothing here yet.'}</Empty>}
+      </section>
+      <Box title="RECENTLY SAVED">
+        <div className="rs">{recent.map(i => <div key={i.key}><span className="chip"><Icon name={icon(i.kind)} size={15} /></span><button className="link" onClick={() => { setCategory(i.kind); select(i); }}>{i.name}<small>{i.type} · {formatDay(i.at)}</small></button></div>)}</div>
+        {!recent.length && <Empty>Your latest saves will show here.</Empty>}
+      </Box>
+    </main>
+    <aside aria-label="Selected document">
+      <h2>SELECTED DOCUMENT</h2>
+      {!selected ? <Empty>Select an item to see its details.</Empty> : <>
+        <div className="pv"><Icon name={icon(selected.kind)} size={44} /></div>
+        <h3>{selected.name}</h3>
+        <dl>
+          <div><dt>Type</dt><dd>{selected.type}</dd></div>
+          {selected.pages ? <div><dt>Pages</dt><dd>{selected.pages}</dd></div> : null}
+          {selected.size ? <div><dt>Size</dt><dd>{Math.ceil(selected.size / 1024)} KB</dd></div> : null}
+          <div><dt>Saved</dt><dd>{formatDate(selected.at)}</dd></div>
+          {selected.status && <div><dt>Status</dt><dd className={selected.ok ? 'ok' : 'wip'}>{selected.status}</dd></div>}
+        </dl>
+        {selected.body && <p className="md" style={{ maxHeight: 90 }}>{selected.body}</p>}
+        <div className="row-btns" style={{ justifyContent: 'flex-start', marginBottom: 14 }}>
+          {selected.kind === 'conversation' && <><button className="btn" onClick={() => void run(() => api.patch(`/api/conversations/${selected.id}/knowledge-base`, { include_in_knowledge_base: !selected.included }), 'Updated. Rebuild the index to apply.')}>{selected.included ? 'Exclude from search' : 'Include in search'}</button><button className="btn" onClick={() => navigate(`/assistant?conversation_id=${selected.id}`)}>Open</button></>}
+          {selected.kind === 'report' && <button className="btn" onClick={() => navigate(`/research?job=${selected.id}`)}>Open report</button>}
+          {selected.body && <button className="btn" onClick={() => setReading(selected)}>Read all</button>}
+          {['document', 'note', 'memory'].includes(selected.kind) && <button className="btn no" onClick={() => remove(selected)}>Delete</button>}
+        </div>
+        <h2>RELEVANT REFERENCES</h2>
+        <ul>{related.map(m => <li key={m.chunk_id}><b style={{ background: '#A78BFA' }} /><div><p>{m.source_name}</p><small>{m.page_number ? `Page ${m.page_number}` : m.source_type}</small></div></li>)}</ul>
+        {!related.length && <Empty>{selectedKey ? 'No related passages found.' : 'Click an item to find related passages.'}</Empty>}
+        <button className="talk" onClick={() => navigate(`/assistant?prompt=${encodeURIComponent(`Using my saved knowledge, tell me about "${selected.name}"`)}`)}>Ask Daykeeper about this</button>
+      </>}
+    </aside>
+    {reading && <Modal title={reading.name} onClose={() => setReading(null)}><p style={{ whiteSpace: 'pre-wrap' }}>{reading.body}</p></Modal>}
+    {form && <FormDialog spec={form} onClose={() => setForm(null)} />}
+  </Shell>;
 }
-function formatSize(bytes: number) { if (!bytes) return '0 B'; const unit = ['B','KB','MB']; const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), 2); return `${(bytes / Math.pow(1024,index)).toFixed(index ? 1 : 0)} ${unit[index]}`; }
