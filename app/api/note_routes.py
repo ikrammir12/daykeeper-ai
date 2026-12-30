@@ -62,6 +62,7 @@ def get_all_notes(
             {
                 "id": note.id,
                 "title": note.title,
+                "created_at": note.created_at,
                 "content": note.content
             }
             for note in notes

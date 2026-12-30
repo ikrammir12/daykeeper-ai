@@ -63,6 +63,7 @@ def get_all_memories(
             {
                 "id": memory.id,
                 "title": memory.title,
+                "created_at": memory.created_at,
                 "content": memory.content,
                 "category": memory.category
             }
