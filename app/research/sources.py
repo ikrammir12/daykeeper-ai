@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 import logging
 import re
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 import httpx
@@ -193,6 +193,7 @@ def collect_research_sources(
     include_web: bool,
     include_academic: bool,
     max_sources: int,
+    on_stage: Callable[[str], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Search every planned question, de-duplicate URLs, and balance coverage."""
     groups: list[list[dict[str, Any]]] = []
@@ -200,13 +201,15 @@ def collect_research_sources(
 
     # Search all planned subquestions before applying the overall source cap. This
     # prevents the first broad query from consuming the entire research budget.
-    for subquestion in plan.subquestions:
+    if on_stage and include_web:
+        on_stage("web")
+    web = [_web_search(item.question, per_query) if include_web else [] for item in plan.subquestions]
+    if on_stage and include_academic:
+        on_stage("academic")
+    academic = [_academic_search(item.question, per_query) if include_academic else [] for item in plan.subquestions]
+    for subquestion, web_results, academic_results in zip(plan.subquestions, web, academic):
         query = subquestion.question
-        results: list[dict[str, Any]] = []
-        if include_web:
-            results.extend(_web_search(query, per_query))
-        if include_academic:
-            results.extend(_academic_search(query, per_query))
+        results: list[dict[str, Any]] = [*web_results, *academic_results]
         unique_for_question: dict[str, dict[str, Any]] = {}
         for source in results:
             key = source["source_url"].split("#", 1)[0].rstrip("/").lower()

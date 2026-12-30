@@ -21,6 +21,7 @@ class ResearchJob(Base):
     )
     query: Mapped[str] = mapped_column(String(2000), nullable=False)
     status: Mapped[str] = mapped_column(String(40), nullable=False, default="queued", index=True)
+    stage: Mapped[str | None] = mapped_column(String(20), nullable=True)
     research_plan: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     findings: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     methodology: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.conversation_session import ConversationSession
@@ -66,12 +66,17 @@ class ResearchService:
             conversation_id=conversation_id,
             query=query,
             status="running",
+            stage="planning",
             approval_required=require_approval,
             started_at=_utcnow(),
         )
         db.add(job)
         db.commit()
         db.refresh(job)
+
+        def set_stage(stage: str) -> None:
+            job.stage = stage
+            db.commit()
 
         try:
             plan = ResearchPlanner.create_plan(query)
@@ -84,6 +89,7 @@ class ResearchService:
                 include_web=include_web,
                 include_academic=include_academic,
                 max_sources=max_sources,
+                on_stage=set_stage,
             )
             # One refinement pass: if the first collection is sparse, search two
             # broader evidence-focused questions before giving up.
@@ -126,6 +132,7 @@ class ResearchService:
                     "No usable sources were found. Broaden the question or enable another source type."
                 )
 
+            set_stage("extracting")
             source_rows: list[ResearchSource] = []
             for index, item in enumerate(source_data, start=1):
                 source = ResearchSource(
@@ -151,11 +158,14 @@ class ResearchService:
                 db.refresh(source)
 
             source_dicts = [ResearchService._source_dict(item) for item in source_rows]
+            set_stage("analyzing")
             analysis = analyze_evidence(query, source_dicts)
+            set_stage("citations")
             review = review_analysis(query, plan_data, source_dicts, analysis)
             analysis = apply_review(analysis, review)
             ResearchService._save_evidence(db, job.id, source_rows, analysis)
 
+            set_stage("report")
             report = generate_report(
                 question=query,
                 plan=plan_data,
@@ -403,6 +413,7 @@ class ResearchService:
             "conversation_id": job.conversation_id,
             "query": job.query,
             "status": job.status,
+            "stage": job.stage,
             "research_plan": job.research_plan,
             "findings": job.findings,
             "methodology": job.methodology,
@@ -438,8 +449,15 @@ class ResearchService:
             .order_by(ResearchJob.created_at.desc())
             .limit(min(max(limit, 1), 50))
         ).all()
+        counts = dict(db.execute(
+            select(ResearchSource.job_id, func.count(ResearchSource.id))
+            .where(ResearchSource.job_id.in_([item.id for item in jobs]))
+            .group_by(ResearchSource.job_id)
+        ).all()) if jobs else {}
         return [
             {
+                "stage": item.stage,
+                "source_count": counts.get(item.id, 0),
                 "id": item.id,
                 "query": item.query,
                 "status": item.status,
