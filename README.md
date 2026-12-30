@@ -381,3 +381,23 @@ The AI Assistant opens in **Voice mode** by default. Start a voice session once,
 The microphone is only active after the user presses **Start voice conversation** and is released when the session is ended or the page is closed. The current implementation is turn-based half-duplex: it waits until Daykeeper finishes speaking before listening for the next user turn. It does not yet support full-duplex barge-in or streamed audio. Text chat remains available as a secondary mode.
 
 The server-side transcription endpoint is registered as `POST /api/voice/transcribe`. It sends uploaded audio to Groq Whisper using `GROQ_API_KEY`; the key stays in the backend `.env` file and is never exposed to the browser.
+
+## Redesigned workspace: upgrade steps
+
+Run the new database migration once, then start the API and frontend as before:
+
+```powershell
+uv sync
+uv run alembic upgrade head
+uv run uvicorn app.main:app --reload
+# second terminal
+cd frontend
+npm install
+npm run dev
+```
+
+The migration adds task progress, reminder categories, document page counts and index dates, research stages and a `user_preferences` table. Existing data is kept.
+
+The Email reminder channel needs `SMTP_HOST`, `SMTP_FROM` and, if your provider requires them, `SMTP_USER` and `SMTP_PASSWORD` in `.env`. Reminders go to the email address on your user record.
+
+Use **Knowledge Base → Rebuild Knowledge Index** once so existing documents show as indexed.
