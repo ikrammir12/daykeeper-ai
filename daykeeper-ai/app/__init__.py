@@ -1,1 +1,0 @@
-"""Daykeeper application package."""
