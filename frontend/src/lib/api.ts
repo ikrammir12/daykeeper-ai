@@ -86,11 +86,43 @@ export function localDateInput(): string {
   return local.toISOString().slice(0, 10);
 }
 
-export function formatDate(value?: string | null, options?: Intl.DateTimeFormatOptions): string {
-  if (!value) return 'Not set';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat(undefined, options || { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+type FormatPrefs = { date_format?: 'medium' | 'us' | 'iso'; time_format?: '12h' | '24h' };
+const FORMAT_KEY = 'daykeeper.format';
+
+export function setFormatPrefs(value: FormatPrefs): void {
+  localStorage.setItem(FORMAT_KEY, JSON.stringify({ date_format: value.date_format, time_format: value.time_format }));
+}
+function formatPrefs(): FormatPrefs {
+  try { return JSON.parse(localStorage.getItem(FORMAT_KEY) || '{}'); } catch { return {}; }
+}
+export function formatTime(value?: string | null): string {
+  const date = new Date(value || '');
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', hour12: formatPrefs().time_format !== '24h' }).format(date);
+}
+export function formatDay(value?: string | null): string {
+  const date = new Date(value || '');
+  if (Number.isNaN(date.getTime())) return 'Not set';
+  const { date_format } = formatPrefs();
+  if (date_format === 'iso') return dayKey(date);
+  if (date_format === 'us') return new Intl.DateTimeFormat('en-US').format(date);
+  return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(date);
+}
+export function formatDate(value?: string | null): string {
+  return value ? `${formatDay(value)}, ${formatTime(value)}` : 'Not set';
+}
+export function dayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+/** Interpret a wall-clock date and time in an IANA timezone and return UTC ISO. */
+export function zonedToIso(day: string, time: string, timeZone: string): string {
+  const wall = Date.parse(`${day}T${time}:00Z`);
+  if (Number.isNaN(wall)) throw new Error('Enter a valid date and time.');
+  const offset = (at: number) => {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(at)).map(p => [p.type, p.value]));
+    return Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second) - at;
+  };
+  return new Date(wall - offset(wall - offset(wall))).toISOString();
 }
 
 export function timeAgo(value?: string | null): string {
