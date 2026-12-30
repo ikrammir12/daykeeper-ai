@@ -1,0 +1,10 @@
+DAYKEEPER AI - VOICE ASSISTANT FULL-WIDTH LAYOUT FIX
+
+What changed:
+- The /assistant workspace now renders as a full-width block instead of inheriting the two-column workspace grid.
+- Its page container and voice card explicitly use the full available width with no max-width cap.
+- The global context rail remains disabled on the Assistant route.
+- The conversation history remains available only through the History drawer.
+- Voice recording, Groq Whisper transcription, LangGraph requests, and audio playback logic were not changed.
+
+Apply this package by merging the project files into D:\project\daykeeper-ai.
