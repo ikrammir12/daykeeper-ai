@@ -10,6 +10,8 @@ from app.db.session import SessionLocal
 from app.models.notification_delivery import NotificationDelivery
 from app.models.reminder import Reminder
 from app.models.reminder_settings import ReminderSettings
+from app.models.notification_preferences import NotificationPreferences
+from app.models.in_app_notification import InAppNotification
 from app.services.notification_service import NotificationService
 from app.services.reminder_time import calculate_next_run, quiet_hours_end
 
@@ -168,6 +170,62 @@ def _deliver_claim(reminder_id: int, delivery_id: int) -> None:
         title = reminder.title
         message = reminder.message or reminder.title
         channel = delivery.channel
+        preferences = db.execute(
+            select(NotificationPreferences).where(
+                NotificationPreferences.owner_id == reminder.owner_id
+            )
+        ).scalar_one_or_none()
+        allowed = (
+            preferences is None
+            or (preferences.notifications_enabled and preferences.reminders_enabled)
+        )
+        if channel == "in_app" and preferences is not None:
+            allowed = allowed and preferences.in_app_enabled
+
+        if not allowed:
+            delivery.status = "suppressed"
+            delivery.processing_started_at = None
+            delivery.next_retry_at = None
+            if reminder.recurrence_rule:
+                reminder.due_at = calculate_next_run(
+                    _as_utc_aware(delivery.scheduled_for),
+                    reminder.recurrence_rule,
+                    reminder.timezone,
+                )
+                reminder.status = "scheduled"
+            else:
+                reminder.status = "suppressed"
+                reminder.sent_at = datetime.now(UTC)
+            db.commit()
+            return
+
+        if channel == "in_app":
+            db.add(InAppNotification(
+                owner_id=reminder.owner_id,
+                category="reminders",
+                title=title[:200],
+                message=message,
+                related_type="reminder",
+                related_id=str(reminder.id),
+            ))
+            now = datetime.now(UTC)
+            delivery.status = "sent"
+            delivery.delivered_at = now
+            delivery.processing_started_at = None
+            delivery.next_retry_at = None
+            delivery.last_error = None
+            if reminder.recurrence_rule:
+                reminder.due_at = calculate_next_run(
+                    _as_utc_aware(delivery.scheduled_for),
+                    reminder.recurrence_rule,
+                    reminder.timezone,
+                )
+                reminder.status = "scheduled"
+            else:
+                reminder.status = "sent"
+                reminder.sent_at = now
+            db.commit()
+            return
         db.commit()
     finally:
         db.close()
