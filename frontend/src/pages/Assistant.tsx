@@ -1,30 +1,17 @@
-import type { FormEvent } from 'react';
+import type { CSSProperties, FormEvent } from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import {
-  AudioLines,
-  Bot,
-  Headphones,
-  History,
-  LoaderCircle,
-  MessageSquare,
-  Mic,
-  MicOff,
-  Plus,
-  Send,
-  Sparkles,
-  Volume2,
-  VolumeX,
-  Waves,
-  X,
-} from 'lucide-react';
-import { api, formatDate } from '../lib/api';
-import { Badge, Button, EmptyState, Loading, PageHeader } from '../components/ui';
+import { Link, useSearchParams } from 'react-router-dom';
+import { api, formatDay } from '../lib/api';
+import { audioConstraints, readVoiceSettings } from '../lib/voice';
 import { useToast } from '../lib/toast';
+import Shell from '../components/Shell';
+import Orb from '../components/Orb';
+import { Icon } from '../components/ui';
 
 type Conversation = { id: number; title: string; created_at?: string; updated_at?: string };
 type Message = { id: number; role: 'user' | 'assistant'; content: string; created_at?: string };
-type VoiceStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
+type VoiceStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'paused';
+type AssistantActivityItem = { id: number; title: string; message: string; is_read?: boolean; created_at?: string };
 type MessageSource = 'text' | 'voice';
 
 const SILENCE_END_MS = 950;
@@ -45,18 +32,22 @@ export default function AssistantPage() {
   const [workflowStatus, setWorkflowStatus] = useState('');
   const [error, setError] = useState('');
   const [voiceMode, setVoiceMode] = useState(true);
+  const [showAll, setShowAll] = useState(false);
   const [voiceSessionActive, setVoiceSessionActive] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle');
   const [lastTranscript, setLastTranscript] = useState('');
-  const [speechEnabled, setSpeechEnabled] = useState(true);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [lastAssistantResponse, setLastAssistantResponse] = useState('');
+  const [activityItems, setActivityItems] = useState<AssistantActivityItem[]>([]);
+  const [level, setLevel] = useState(1);
+  const levelAtRef = useRef(0);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const conversationIdRef = useRef<number | null>(null);
   const pendingClarificationRef = useRef(false);
   const sendingRef = useRef(false);
-  const speechEnabledRef = useRef(true);
+  const speechEnabledRef = useRef(readVoiceSettings().playback);
   const voiceSessionActiveRef = useRef(false);
+  const voicePausedRef = useRef(false);
   const voiceBusyRef = useRef(false);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -69,20 +60,20 @@ export default function AssistantPage() {
 
   useEffect(() => { conversationIdRef.current = conversationId; }, [conversationId]);
   useEffect(() => { pendingClarificationRef.current = pendingClarification; }, [pendingClarification]);
-  useEffect(() => { speechEnabledRef.current = speechEnabled; }, [speechEnabled]);
-
   useEffect(() => {
-    if (!historyOpen) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setHistoryOpen(false);
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [historyOpen]);
+    api.get<{ interaction_mode: string }>('/api/preferences').then(p => { if (p.interaction_mode === 'text') setVoiceMode(false); }).catch(() => undefined);
+    const prompt = searchParams.get('prompt');
+    if (prompt) { setDraft(prompt); setVoiceMode(false); }
+  }, []);
 
   useEffect(() => {
     let active = true;
     (async () => {
+      const activity = api.get<any>('/api/notifications?limit=4').then((result) => {
+        if (active) setActivityItems(result.notifications || []);
+      }).catch(() => {
+        if (active) setActivityItems([]);
+      });
       try {
         const result = await api.get<any>('/api/conversations');
         if (!active) return;
@@ -93,22 +84,32 @@ export default function AssistantPage() {
           conversationIdRef.current = selected.id;
           setConversationId(selected.id);
           const history = await api.get<any>(`/api/conversations/${selected.id}/messages`);
-          if (active) setMessages(history.messages || []);
+          if (active) {
+            const loadedMessages: Message[] = history.messages || [];
+            setMessages(loadedMessages);
+            const lastAssistant = [...loadedMessages].reverse().find((item) => item.role === 'assistant');
+            setLastAssistantResponse(lastAssistant?.content || '');
+            const lastUser = [...loadedMessages].reverse().find((item) => item.role === 'user');
+            setLastTranscript(lastUser?.content || '');
+          }
         } else {
           conversationIdRef.current = null;
           setConversationId(null);
           setMessages([]);
+          setLastTranscript('');
+          setLastAssistantResponse('');
         }
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : 'Could not connect to Daykeeper.');
       } finally {
+        await Promise.allSettled([activity]);
         if (active) setLoading(false);
       }
     })();
     return () => { active = false; };
   }, [requestedConversationId]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, sending]);
+  useEffect(() => { bottomRef.current?.scrollIntoView({ block: 'nearest' }); }, [messages, sending]);
 
   function releaseVoiceResources() {
     if (animationFrameRef.current !== null) {
@@ -135,6 +136,7 @@ export default function AssistantPage() {
 
   function stopVoiceSession(showToast = true) {
     voiceSessionActiveRef.current = false;
+    voicePausedRef.current = false;
     voiceBusyRef.current = false;
     releaseVoiceResources();
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
@@ -145,6 +147,7 @@ export default function AssistantPage() {
 
   useEffect(() => () => {
     voiceSessionActiveRef.current = false;
+    voicePausedRef.current = false;
     voiceBusyRef.current = false;
     releaseVoiceResources();
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
@@ -152,9 +155,7 @@ export default function AssistantPage() {
 
   async function selectConversation(id: number) {
     if (voiceSessionActiveRef.current) stopVoiceSession(false);
-    setHistoryOpen(false);
-    setVoiceMode(false);
-    conversationIdRef.current = id;
+        conversationIdRef.current = id;
     setConversationId(id);
     pendingClarificationRef.current = false;
     setPendingClarification(false);
@@ -170,9 +171,7 @@ export default function AssistantPage() {
 
   async function createNewConversation() {
     if (voiceSessionActiveRef.current) stopVoiceSession(false);
-    setHistoryOpen(false);
-    setVoiceMode(true);
-    try {
+        try {
       const result = await api.post<any>('/api/conversations', { title: 'New conversation' });
       const item: Conversation = { id: result.id, title: result.title || 'New conversation' };
       conversationIdRef.current = item.id;
@@ -184,6 +183,7 @@ export default function AssistantPage() {
       setWorkflowStatus('');
       setError('');
       setLastTranscript('');
+      setLastAssistantResponse('');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not start a conversation.', 'error');
     }
@@ -196,8 +196,11 @@ export default function AssistantPage() {
         return;
       }
       window.speechSynthesis.cancel();
+      const settings = readVoiceSettings();
+      if (!settings.playback) { resolve(); return; }
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'en-US';
+      utterance.lang = settings.language === 'ur' ? 'ur-PK' : 'en-US';
+      utterance.volume = settings.volume;
       utterance.rate = 1;
       utterance.pitch = 1;
       utterance.onend = () => resolve();
@@ -247,6 +250,7 @@ export default function AssistantPage() {
       ));
 
       let responseText = result.response || result.question || '';
+      if (responseText) setLastAssistantResponse(responseText);
       if (result.status === 'paused_for_approval') {
         responseText ||= 'I have prepared that action. Please review it in your approvals inbox.';
         toast('This action is waiting in your approvals inbox.', 'info');
@@ -286,6 +290,7 @@ export default function AssistantPage() {
       const form = new FormData();
       const extension = mimeType.includes('mp4') ? 'mp4' : mimeType.includes('ogg') ? 'ogg' : 'webm';
       form.append('audio', blob, `daykeeper-voice.${extension}`);
+      form.append('language', readVoiceSettings().language);
       const result = await api.upload<{ transcript: string; model?: string }>('/api/voice/transcribe', form, false);
       const transcript = result.transcript?.trim();
       if (!transcript) return;
@@ -305,6 +310,10 @@ export default function AssistantPage() {
     const analyser = analyserRef.current;
     const stream = mediaStreamRef.current;
     if (!analyser || !stream) return;
+    if (voicePausedRef.current) {
+      animationFrameRef.current = requestAnimationFrame(() => monitorVoiceActivity());
+      return;
+    }
 
     if (!voiceBusyRef.current) {
       const samples = new Uint8Array(analyser.fftSize);
@@ -316,6 +325,10 @@ export default function AssistantPage() {
       }
       const rms = Math.sqrt(sumSquares / samples.length);
       const now = performance.now();
+      if (now - levelAtRef.current > 90) {
+        levelAtRef.current = now;
+        setLevel(Math.min(1.8, 0.35 + rms * 18));
+      }
       const recorder = mediaRecorderRef.current;
 
       if (rms >= VOICE_THRESHOLD) {
@@ -345,7 +358,7 @@ export default function AssistantPage() {
               mediaRecorderRef.current = null;
               speechStartedAtRef.current = null;
               silenceStartedAtRef.current = null;
-              if (!voiceSessionActiveRef.current) {
+              if (!voiceSessionActiveRef.current || voicePausedRef.current) {
                 voiceBusyRef.current = false;
                 return;
               }
@@ -387,7 +400,7 @@ export default function AssistantPage() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: audioConstraints(),
       });
       const AudioContextClass = window.AudioContext;
       const audioContext = new AudioContextClass();
@@ -401,6 +414,7 @@ export default function AssistantPage() {
       audioContextRef.current = audioContext;
       analyserRef.current = analyser;
       voiceSessionActiveRef.current = true;
+      voicePausedRef.current = false;
       voiceBusyRef.current = false;
       setVoiceSessionActive(true);
       setVoiceStatus('listening');
@@ -411,7 +425,7 @@ export default function AssistantPage() {
     } catch (err) {
       const name = err instanceof DOMException ? err.name : '';
       const message = name === 'NotAllowedError'
-        ? 'Microphone permission is blocked. Allow microphone access for 127.0.0.1 in your browser settings.'
+        ? 'Microphone permission is blocked. Allow microphone access for this site in your browser settings.'
         : name === 'NotFoundError'
           ? 'No microphone was found. Connect or select a microphone.'
           : name === 'NotReadableError'
@@ -421,73 +435,89 @@ export default function AssistantPage() {
     }
   }
 
-  function statusLabel() {
-    if (!voiceSessionActive) return 'Voice session is off';
-    if (voiceStatus === 'listening') return 'Listening · speak naturally';
-    if (voiceStatus === 'transcribing') return 'Recognizing your speech';
-    if (voiceStatus === 'thinking') return 'Daykeeper is thinking';
-    if (voiceStatus === 'speaking') return 'Daykeeper is speaking';
-    return 'Ready';
+  function toggleVoicePause() {
+    if (!voiceSessionActiveRef.current) return;
+    const nextPaused = !voicePausedRef.current;
+    voicePausedRef.current = nextPaused;
+    if (nextPaused) {
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state === 'recording') {
+        audioChunksRef.current = [];
+        try { recorder.stop(); } catch { /* The recorder may already be stopping. */ }
+      }
+      mediaStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = false; });
+      voiceBusyRef.current = false;
+      setVoiceStatus('paused');
+      toast('Voice session paused. Daykeeper is not listening.', 'info');
+    } else {
+      mediaStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = true; });
+      setVoiceStatus('listening');
+      toast('Voice session resumed. I’m listening.', 'success');
+    }
   }
 
-  return <>
-    <PageHeader
-      title="AI Assistant"
-      description="Your voice-first personal assistant. Start one session and talk naturally; Daykeeper handles each turn."
-      action={<div className="assistant-page-actions"><Button variant={voiceMode ? 'primary' : 'secondary'} onClick={() => setVoiceMode(true)}><Headphones size={15}/> Voice mode</Button><Button variant={!voiceMode ? 'primary' : 'secondary'} onClick={() => { if (voiceSessionActiveRef.current) stopVoiceSession(false); setVoiceMode(false); }}><MessageSquare size={15}/> Text chat</Button><Button variant="secondary" className="assistant-history-trigger" onClick={() => setHistoryOpen(true)} aria-label="Open conversation history"><History size={15}/> History{conversations.length > 0 && <span className="assistant-history-count">{conversations.length}</span>}</Button></div>}
-    />
-    <div className="assistant-layout">
-      <section className="chat-panel panel">
-        <div className="chat-topline">
-          <div className="assistant-identity"><div className="assistant-avatar"><Sparkles size={19}/></div><div><strong>Daykeeper</strong><span>Voice-first personal AI assistant</span></div></div>
-          <div className="chat-tools"><Badge tone={voiceSessionActive ? voiceStatus === 'speaking' ? 'blue' : 'green' : workflowStatus === 'paused_for_approval' ? 'amber' : 'neutral'}>{voiceSessionActive ? voiceStatus : workflowStatus ? workflowStatus.replaceAll('_', ' ') : 'Ready'}</Badge><button className={`icon-button ${speechEnabled ? 'selected' : ''}`} onClick={() => setSpeechEnabled((value) => !value)} title="Toggle spoken responses in text chat">{speechEnabled ? <Volume2 size={17}/> : <VolumeX size={17}/>}</button></div>
-        </div>
+  const state = !voiceSessionActive ? (sending ? 'thinking' : 'idle') : voiceStatus === 'transcribing' ? 'thinking' : voiceStatus;
+  const [label, hint] = {
+    idle: ['IDLE', 'Waiting for you. Tap the microphone to begin.'],
+    listening: ['LISTENING', 'I’m listening to you...'],
+    thinking: ['THINKING', 'Working through your request...'],
+    speaking: ['SPEAKING', 'Daykeeper is responding...'],
+    paused: ['PAUSED', 'Voice session paused. Resume when you’re ready.'],
+  }[state];
+  const shown = showAll ? conversations : conversations.slice(0, 4);
+  const bars = (flip: boolean) => <div className="bars" aria-hidden="true">{Array.from({ length: 22 }, (_, i) => {
+    const n = flip ? 21 - i : i;
+    return <i key={i} style={{ height: 6 + Math.floor(34 * Math.abs(Math.sin(n * 0.9) * Math.sin(n * 0.33 + 1))), animationDelay: `-${n * 0.11}s` }} />;
+  })}</div>;
 
-        {voiceMode ? <div className="voice-first-stage">
-          <div className={`voice-orb ${voiceSessionActive ? `active ${voiceStatus}` : 'inactive'}`}><div className="voice-orb-inner">{voiceStatus === 'transcribing' || voiceStatus === 'thinking' ? <LoaderCircle size={34} className="spin"/> : voiceStatus === 'speaking' ? <AudioLines size={36}/> : <Mic size={36}/>}</div></div>
-          <p className={`voice-session-label ${voiceSessionActive ? 'active' : ''}`}>{statusLabel()}</p>
-          <h2>{voiceSessionActive ? 'I’m listening.' : 'Talk to Daykeeper'}</h2>
-          <p className="voice-session-description">{voiceSessionActive ? 'Say what you need. Pause naturally when you finish a sentence. I’ll process it, respond aloud, and listen again automatically.' : 'Start a voice conversation once. You won’t need to press Send or restart the microphone after every message.'}</p>
-          <div className="voice-session-actions">
-            {!voiceSessionActive
-              ? <Button onClick={() => void startVoiceSession()} disabled={loading}><Mic size={17}/> Start voice conversation</Button>
-              : <Button variant="danger" onClick={() => stopVoiceSession()}><MicOff size={17}/> End voice conversation</Button>}
-          </div>
-          {voiceSessionActive && <p className="voice-session-hint"><Waves size={14}/> Automatic speech detection · Sends after {SILENCE_END_MS / 1000}s of silence · Spoken replies</p>}
-          {lastTranscript && <div className="voice-last-transcript"><span>LAST HEARD</span><p>{lastTranscript}</p></div>}
-        </div> : <>
-          <div className="chat-messages">
-            {!messages.length && <EmptyState icon={<Bot size={28}/>} title="What can I help you with?" description="Ask Daykeeper to manage tasks, set reminders, search saved knowledge or conduct research."/>}
-            {messages.map((message) => <div className={`message-row ${message.role}`} key={message.id}><div className={`message-avatar ${message.role}`}>{message.role === 'assistant' ? <Sparkles size={15}/> : 'You'}</div><div className="message-content"><div className="message-bubble">{message.content}</div><div className="message-meta">{message.created_at ? formatDate(message.created_at, { hour: 'numeric', minute: '2-digit' }) : 'Just now'} {message.role === 'assistant' && <button onClick={() => void speakResponse(message.content)} title="Read aloud"><Volume2 size={13}/></button>}</div></div></div>)}
-            {sending && <div className="message-row assistant"><div className="message-avatar assistant"><Sparkles size={15}/></div><div className="message-bubble typing"><span/><span/><span/></div></div>}
-            <div ref={bottomRef}/>
-          </div>
-          {error && <div className="chat-error">{error}</div>}
-          {pendingClarification && <div className="clarification-banner"><Sparkles size={15}/> Daykeeper needs one more detail. Reply below to resume this workflow.</div>}
-          <form className="chat-composer" onSubmit={sendMessage}><textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={pendingClarification ? 'Answer Daykeeper’s question…' : 'Message Daykeeper…'} rows={1} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }}/><div className="composer-actions"><span className="composer-hint">Enter to send · Shift + Enter for a new line</span><div><Button type="submit" disabled={!draft.trim() || sending}><Send size={16}/> Send</Button></div></div></form>
-        </>}
-      </section>
-    </div>
-
-    {historyOpen && <div className="assistant-history-overlay">
-      <button className="assistant-history-backdrop" onClick={() => setHistoryOpen(false)} aria-label="Close conversation history" />
-      <aside className="assistant-history-drawer" role="dialog" aria-modal="true" aria-label="Conversation history">
-        <div className="assistant-history-drawer-header">
-          <div><span className="assistant-history-kicker">YOUR WORKSPACE</span><h2>Conversation history</h2><p>Continue a previous conversation with Daykeeper.</p></div>
-          <button className="assistant-history-close" onClick={() => setHistoryOpen(false)} aria-label="Close history"><X size={18}/></button>
+  return <Shell title="Voice Assistant" state={state} style={{ '--lvl': state === 'listening' ? level : 1 } as CSSProperties}>
+    <main>
+      <Orb />
+      <h1>Hello, I’m Daykeeper.</h1>
+      <p className="sub">Your personal AI workspace. What would you like to accomplish today?</p>
+      <div className="mr">
+        {bars(false)}
+        <button className="mic" disabled={loading} aria-label={!voiceSessionActive ? 'Start voice conversation' : voiceStatus === 'paused' ? 'Resume listening' : 'Pause listening'}
+          onClick={() => voiceSessionActive ? toggleVoicePause() : void startVoiceSession()}>
+          <Icon name={voiceStatus === 'paused' ? 'pause' : 'mic'} size={32} />
+        </button>
+        {bars(true)}
+      </div>
+      <div role="status"><p className="status">{label}</p><p className="hint">{hint}</p></div>
+      {error && <p className="err">{error}</p>}
+      {pendingClarification && <p className="hint">Daykeeper needs one more detail. Answer by voice or text.</p>}
+      {workflowStatus === 'paused_for_approval' && <p className="hint">This action is waiting for you. <Link to="/approvals">Review it in Approvals</Link></p>}
+      <div className="tr">
+        <em>YOU</em><p>{lastTranscript ? `“${lastTranscript}”` : 'Your request will appear here.'}</p>
+        <em>DAYKEEPER</em><p style={{ color: '#C9C2FF' }}>{lastAssistantResponse || 'My reply will appear here.'}</p>
+      </div>
+      {!voiceMode && <>
+        <div className="history md">{messages.map(m => <p key={m.id}><strong>{m.role === 'user' ? 'You' : 'Daykeeper'}:</strong> {m.content}</p>)}<div ref={bottomRef} /></div>
+        <form className="composer" onSubmit={event => { setLastTranscript(draft); void sendMessage(event); }}>
+          <input className="inp" aria-label="Message Daykeeper" placeholder={pendingClarification ? 'Answer Daykeeper’s question…' : 'Message Daykeeper…'} value={draft} onChange={e => setDraft(e.target.value)} />
+          <button className="btn yes" disabled={!draft.trim() || sending}>Send</button>
+        </form>
+      </>}
+      <div className="ctl">
+        <div className="rail">
+          {([['idle', 'Idle', 'idle'], ['listening', 'Listening', 'voice'], ['thinking', 'Thinking', 'dots'], ['speaking', 'Speaking', 'wave'], ['paused', 'Paused', 'pause']] as const).map(([key, name, icon]) =>
+            <span key={key} className="st" aria-current={state === key}><Icon name={icon} size={16} />{name}</span>)}
         </div>
-        <Button onClick={() => void createNewConversation()} className="assistant-history-new"><Plus size={16}/> New conversation</Button>
-        <div className="assistant-history-list">
-          {loading ? <Loading label="Loading conversations…"/> : conversations.length ? conversations.map((item) => <button key={item.id} className={`assistant-history-item ${conversationId === item.id ? 'active' : ''}`} onClick={() => void selectConversation(item.id)}>
-            <span className="assistant-history-item-icon"><MessageSquare size={16}/></span>
-            <span className="assistant-history-item-copy"><strong>{item.title || `Conversation ${item.id}`}</strong><small>{item.updated_at ? formatDate(item.updated_at, { dateStyle: 'medium', timeStyle: 'short' }) : item.created_at ? formatDate(item.created_at, { dateStyle: 'medium' }) : `Conversation ${item.id}`}</small></span>
-            <span className="assistant-history-item-arrow">↗</span>
-          </button>) : <div className="assistant-history-empty"><History size={24}/><strong>No conversations yet</strong><span>Start a voice session and your conversations will appear here.</span></div>}
-        </div>
-        <div className="assistant-history-drawer-foot"><span className="online-dot"/> Conversation history is stored in your Daykeeper workspace.</div>
-      </aside>
-    </div>}
-
-    <p className="page-footnote"><AudioLines size={14}/> Voice mode uses browser microphone capture and local silence detection, Groq Whisper transcription, LangGraph orchestration, and spoken browser playback. No separate Send action is required during a voice session.</p>
-  </>;
+        <button className="end" disabled={!voiceSessionActive} onClick={() => stopVoiceSession()}><Icon name="close" size={14} />End Conversation</button>
+        <button className="btn" onClick={() => { if (voiceSessionActive) stopVoiceSession(false); setVoiceMode(v => !v); }}>{voiceMode ? 'Type instead' : 'Hide typing'}</button>
+      </div>
+    </main>
+    <aside aria-label="Context">
+      <div className="legend"><h2>RECENT CONTEXT</h2><button className="btn" onClick={() => void createNewConversation()}>New</button></div>
+      <ul className="scroll">
+        {shown.map(c => <li key={c.id}><b style={{ background: c.id === conversationId ? '#22D3EE' : '#818CF8' }} /><button className="link" onClick={() => void selectConversation(c.id)}><p>{c.title || `Conversation ${c.id}`}</p><small>{c.id === conversationId ? 'Current conversation' : formatDay(c.updated_at || c.created_at)}</small></button></li>)}
+      </ul>
+      {conversations.length > 4 && <button className="btn" onClick={() => setShowAll(v => !v)}>{showAll ? 'Show fewer' : `All ${conversations.length} conversations`}</button>}
+      <h2 style={{ marginTop: 18 }}>ASSISTANT ACTIVITY</h2>
+      <ul>
+        <li><b style={{ background: '#22D3EE' }} /><div><p>{label === 'IDLE' ? 'Ready when you are' : hint}</p><small>Now</small></div></li>
+        {activityItems.slice(0, 4).map(a => <li key={a.id}><b style={{ background: a.is_read ? '#818CF8' : '#FBBF24' }} /><div><p>{a.title}</p><small>{a.message}</small></div></li>)}
+      </ul>
+    </aside>
+  </Shell>;
 }
