@@ -2,6 +2,9 @@
 
 import asyncio
 import logging
+import os
+import smtplib
+from email.message import EmailMessage
 
 logger = logging.getLogger(__name__)
 
@@ -19,9 +22,36 @@ class NotificationDeliveryError(Exception):
     pass
 
 
+def email_configured() -> bool:
+    return bool(os.getenv("SMTP_HOST") and os.getenv("SMTP_FROM"))
+
+
+def _send_email(title: str, message: str, recipient: str | None) -> None:
+    if not email_configured() or not recipient:
+        raise NotificationDeliveryError("Email delivery is not configured.")
+    mail = EmailMessage()
+    mail["Subject"] = f"Reminder: {title}"
+    mail["From"] = os.environ["SMTP_FROM"]
+    mail["To"] = recipient
+    mail.set_content(message or title)
+    try:
+        with smtplib.SMTP(os.environ["SMTP_HOST"], int(os.getenv("SMTP_PORT", "587")), timeout=20) as smtp:
+            if os.getenv("SMTP_STARTTLS", "true").lower() == "true":
+                smtp.starttls()
+            if os.getenv("SMTP_USER"):
+                smtp.login(os.environ["SMTP_USER"], os.getenv("SMTP_PASSWORD", ""))
+            smtp.send_message(mail)
+    except (OSError, smtplib.SMTPException) as error:
+        raise NotificationDeliveryError("The reminder email could not be sent.") from error
+
+
 class NotificationService:
     @staticmethod
-    def deliver(title: str, message: str, channel: str) -> None:
+    def deliver(title: str, message: str, channel: str, recipient: str | None = None) -> None:
+        if channel == "email":
+            _send_email(title, message, recipient)
+            return
+
         if channel == "console":
             logger.info("REMINDER: %s | %s", title, message)
             return

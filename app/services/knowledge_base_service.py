@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -189,6 +190,7 @@ class KnowledgeBaseService:
     def reindex_owner(db: Session, owner_id: int) -> dict[str, int]:
         """Rebuild one owner's Chroma records from original database/files."""
         records: list[dict[str, Any]] = []
+        readable: list[Document] = []
         counts = {"documents": 0, "notes": 0, "conversation_messages": 0}
 
         documents = db.scalars(
@@ -210,6 +212,10 @@ class KnowledgeBaseService:
                     section=page["section"],
                 )
             counts["documents"] += 1
+            if document.page_count is None and extracted_pages and extracted_pages[-1]["page_number"]:
+                document.page_count = extracted_pages[-1]["page_number"]
+            if extracted_pages:
+                readable.append(document)
 
         notes = db.scalars(
             select(Note).where(Note.owner_id == owner_id)
@@ -277,6 +283,11 @@ class KnowledgeBaseService:
         except Exception as error:
             logger.exception("Knowledge base re-index failed for owner %s.", owner_id)
             raise KnowledgeBaseError("The knowledge base could not be rebuilt.") from error
+
+        indexed_at = datetime.now(timezone.utc)
+        for document in documents:
+            document.indexed_at = indexed_at if document in readable else None
+        db.commit()
 
         counts["chunks"] = len(records)
         counts["selected_conversations"] = len(selected_conversations)
