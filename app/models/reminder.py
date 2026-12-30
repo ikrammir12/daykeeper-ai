@@ -58,7 +58,7 @@ class Reminder(Base):
         index=True
     )
 
-    # Supported channels: desktop and console.
+    # Supported channels: desktop, console and in_app.
     channel: Mapped[str] = mapped_column(
         String(30),
         default="desktop",
