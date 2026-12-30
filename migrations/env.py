@@ -21,6 +21,11 @@ from app.models.daily_log import DailyLog
 from app.models.reminder import Reminder
 from app.models.reminder_settings import ReminderSettings
 from app.models.notification_delivery import NotificationDelivery
+from app.models.research_job import ResearchJob, ResearchSource, ResearchEvidence
+from app.models.approval_request import ApprovalRequest
+from app.models.approval_audit_log import ApprovalAuditLog
+from app.models.in_app_notification import InAppNotification
+from app.models.notification_preferences import NotificationPreferences
 
 
 # this is the Alembic Config object, which provides
