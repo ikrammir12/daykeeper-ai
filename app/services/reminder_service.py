@@ -17,7 +17,7 @@ from app.services.reminder_time import (
 )
 
 
-SUPPORTED_CHANNELS = {"desktop", "console"}
+SUPPORTED_CHANNELS = {"desktop", "console", "in_app"}
 
 
 class ReminderNotFoundError(Exception):
@@ -55,7 +55,7 @@ class ReminderService:
         timezone_name = validate_timezone(timezone or settings.timezone or DEFAULT_TIMEZONE)
         selected_channel = channel or settings.default_channel
         if selected_channel not in SUPPORTED_CHANNELS:
-            raise ValueError("channel must be 'desktop' or 'console'")
+            raise ValueError("channel must be 'desktop', 'console', or 'in_app'")
 
         require_aware(due_at, "due_at")
         anchor_day = due_at.astimezone(ZoneInfo(timezone_name)).day
@@ -114,7 +114,7 @@ class ReminderService:
                 anchor_day=anchor_day,
             )
         if "channel" in updates and updates["channel"] not in SUPPORTED_CHANNELS:
-            raise ValueError("channel must be 'desktop' or 'console'")
+            raise ValueError("channel must be 'desktop', 'console', or 'in_app'")
         reminder = ReminderRepository.update(
             db, reminder_id, owner_id, updates
         )
@@ -173,7 +173,7 @@ class ReminderService:
             validate_timezone(updates["timezone"])
         channel = updates.get("default_channel")
         if channel is not None and channel not in SUPPORTED_CHANNELS:
-            raise ValueError("default_channel must be 'desktop' or 'console'")
+            raise ValueError("default_channel must be 'desktop', 'console', or 'in_app'")
 
         enabled = updates.get("quiet_hours_enabled", current.quiet_hours_enabled)
         start = updates.get("quiet_hours_start", current.quiet_hours_start)
