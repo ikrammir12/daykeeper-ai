@@ -82,7 +82,7 @@ class TaskService:
 
         allowed = {
             "title", "description", "due_at",
-            "priority", "category"
+            "priority", "category", "progress", "status"
         }
 
         if not updates or not set(updates).issubset(allowed):
@@ -104,6 +104,20 @@ class TaskService:
 
         if "due_at" in updates:
             TaskService.validate_datetime(updates["due_at"])
+
+        if "progress" in updates and updates["progress"] is None:
+            updates.pop("progress")
+        status = updates.pop("status", None)
+        if status == "completed":
+            TaskService.complete_task(db, task_id, owner_id)
+            updates["progress"] = 100
+        elif status:
+            updates["status"] = status
+            updates["completed_at"] = None
+            if status == "pending":
+                updates.setdefault("progress", 0)
+        if not updates:
+            return TaskService.get_task(db, task_id, owner_id)
 
         task = TaskRepository.update(
             db, task_id, owner_id, updates
@@ -134,6 +148,7 @@ class TaskService:
             owner_id,
             {
                 "status": "completed",
+                "progress": 100,
                 "completed_at": now
             }
         )

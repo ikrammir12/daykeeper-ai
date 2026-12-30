@@ -28,6 +28,8 @@ def task_response(task):
         "priority": task.priority,
         "category": task.category,
         "status": task.status,
+        "progress": task.progress,
+        "created_at": task.created_at,
         "completed_at": task.completed_at
     }
 

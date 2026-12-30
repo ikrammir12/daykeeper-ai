@@ -28,6 +28,7 @@ class Task(Base):
         String(100), nullable=True
     )
 
+    progress: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
     status: Mapped[str] = mapped_column(
         String(30), default="pending", nullable=False
     )
