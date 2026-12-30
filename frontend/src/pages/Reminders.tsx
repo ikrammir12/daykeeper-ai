@@ -1,72 +1,147 @@
-import { FormEvent, useEffect, useState } from 'react';
-import { Bell, CalendarClock, Clock3, PauseCircle, Plus, Repeat2, Settings2, XCircle } from 'lucide-react';
-import { api, formatDate, isoFromLocal, localDateTimeInput } from '../lib/api';
-import { Badge, Button, EmptyState, FieldRow, Input, InlineError, Loading, PageHeader, Panel, Select, Textarea } from '../components/ui';
+import { FormEvent, useState } from 'react';
+import Shell from '../components/Shell';
+import { Box, Empty, FormDialog, FormSpec, Icon, IconName, Stat } from '../components/ui';
+import { api, dayKey, formatDay, formatTime, localDateInput, localDateTimeInput, isoFromLocal, zonedToIso } from '../lib/api';
+import { useAction, useData } from '../lib/data';
 import { useToast } from '../lib/toast';
+import { useDictation } from '../lib/voice';
+import type { Reminder } from '../lib/types';
 
-type Reminder = { id: number; title: string; message?: string | null; due_at: string; timezone: string; recurrence_rule?: string | null; status: string; channel: string };
-type Settings = { timezone: string; default_channel: string; quiet_hours_enabled: boolean; quiet_hours_start?: string | null; quiet_hours_end?: string | null };
+const CATEGORIES: [string, string][] = [['personal', '#A78BFA'], ['study', '#22D3EE'], ['work', '#818CF8'], ['health', '#34D399'], ['other', '#FCD34D']];
+const CHANNELS: [string, string][] = [['in_app', 'In-app'], ['voice', 'Voice'], ['email', 'Email'], ['desktop', 'Desktop']];
+const RECURRENCE: [string, string][] = [['', 'Once'], ['DAILY', 'Daily'], ['WEEKLY', 'Weekly'], ['MONTHLY', 'Monthly']];
+const title = (s: string) => s[0].toUpperCase() + s.slice(1);
+const frequency = (rule?: string | null) => rule?.match(/FREQ=(\w+)/)?.[1] || '';
+const ZONES = ['Asia/Karachi', 'UTC', 'Asia/Dubai', 'Europe/London', 'America/New_York'];
 
-export default function RemindersPage() {
+export default function Reminders() {
   const toast = useToast();
-  const [reminders, setReminders] = useState<Reminder[]>([]);
-  const [settings, setSettings] = useState<Settings>({ timezone: 'Asia/Karachi', default_channel: 'desktop', quiet_hours_enabled: false, quiet_hours_start: '22:00', quiet_hours_end: '07:00' });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [naturalText, setNaturalText] = useState('');
-  const [quick, setQuick] = useState({ title: '', due: '', recurrence: 'none', message: '' });
-  const [showSettings, setShowSettings] = useState(false);
-  const [clarification, setClarification] = useState('');
+  const { data, loading, error, reload } = useData<any>({ reminders: '/api/reminders', settings: '/api/reminders/settings' });
+  const run = useAction(reload);
+  const [filter, setFilter] = useState('');
+  const [form, setForm] = useState<FormSpec | null>(null);
+  const tomorrow = () => { const d = new Date(); d.setDate(d.getDate() + 1); return dayKey(d); };
+  const [draft, setDraft] = useState({ title: '', date: tomorrow(), time: '09:00', recurrence: '', channel: 'in_app', timezone: '', category: 'personal' });
+  const set = (key: keyof typeof draft) => (e: { target: { value: string } }) => setDraft(d => ({ ...d, [key]: e.target.value }));
 
-  async function load() {
-    setLoading(true); setError('');
-    try {
-      const [r, s] = await Promise.all([api.get<any>('/api/reminders'), api.get<Settings>('/api/reminders/settings')]);
-      setReminders(r.reminders || []); setSettings({ ...s, quiet_hours_start: s.quiet_hours_start?.slice(0, 5) || null, quiet_hours_end: s.quiet_hours_end?.slice(0, 5) || null });
-    } catch (err) { setError(err instanceof Error ? err.message : 'Could not load reminders.'); }
-    finally { setLoading(false); }
-  }
-  useEffect(() => { void load(); }, []);
+  const settings = data.settings;
+  const zone = draft.timezone || settings?.timezone || 'Asia/Karachi';
+  const all: Reminder[] = data.reminders?.reminders || [];
+  const today = dayKey(new Date());
+  const scheduled = all.filter(r => r.status === 'scheduled').sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
+  const recurring = scheduled.filter(r => r.recurrence_rule);
+  const completed = all.filter(r => r.status === 'sent');
+  const dueToday = scheduled.filter(r => dayKey(new Date(r.due_at)) === today);
+  const timeline = [...completed.filter(r => dayKey(new Date(r.due_at)) === today), ...scheduled].filter(r => !filter || r.category === filter).sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
+  const next = scheduled.find(r => !filter || r.category === filter)?.id;
 
-  async function createFromText(e: FormEvent) {
-    e.preventDefault(); setClarification('');
-    try {
-      const result = await api.post<any>('/api/reminders/from-text', { text: naturalText });
-      if (result.needs_clarification) { setClarification(result.question || 'Please provide an exact date and time.'); toast('Daykeeper needs a clearer time.', 'info'); }
-      else { toast('Reminder scheduled.', 'success'); setNaturalText(''); await load(); }
-    } catch (err) { toast(err instanceof Error ? err.message : 'Could not create reminder.', 'error'); }
-  }
-  async function createQuick(e: FormEvent) {
-    e.preventDefault();
-    try {
-      const frequency = quick.recurrence === 'none' ? null : `FREQ=${quick.recurrence.toUpperCase()};INTERVAL=1`;
-      await api.post('/api/reminders', { title: quick.title, message: quick.message || null, due_at: isoFromLocal(quick.due), timezone: settings.timezone || 'Asia/Karachi', recurrence_rule: frequency, channel: settings.default_channel || 'desktop' });
-      toast('Reminder created.', 'success'); setQuick({ title: '', due: '', recurrence: 'none', message: '' }); await load();
-    } catch (err) { toast(err instanceof Error ? err.message : 'Could not create reminder.', 'error'); }
-  }
-  async function snooze(id: number, minutes: number) { try { await api.post(`/api/reminders/${id}/snooze`, { minutes }); toast(`Reminder snoozed for ${minutes} minutes.`, 'success'); await load(); } catch (err) { toast(err instanceof Error ? err.message : 'Could not snooze reminder.', 'error'); } }
-  async function cancel(id: number) { if (!window.confirm('Cancel this reminder?')) return; try { await api.post(`/api/reminders/${id}/cancel`); toast('Reminder cancelled.', 'success'); await load(); } catch (err) { toast(err instanceof Error ? err.message : 'Could not cancel reminder.', 'error'); } }
-  async function updateDue(item: Reminder) {
-    const value = window.prompt('Enter the new date and time (YYYY-MM-DDTHH:mm)', localDateTimeInput(item.due_at));
-    if (!value) return;
-    try { await api.patch(`/api/reminders/${item.id}`, { due_at: isoFromLocal(value) }); toast('Reminder rescheduled.', 'success'); await load(); } catch (err) { toast(err instanceof Error ? err.message : 'Could not reschedule reminder.', 'error'); }
-  }
-  async function saveSettings(e: FormEvent) {
-    e.preventDefault();
-    try { const updated = await api.patch<Settings>('/api/reminders/settings', settings); setSettings(updated); toast('Reminder settings saved.', 'success'); }
-    catch (err) { toast(err instanceof Error ? err.message : 'Could not save settings.', 'error'); }
-  }
+  const speak = useDictation(async text => {
+    if (!text) return;
+    const result = await api.post<any>('/api/reminders/from-text', { text });
+    if (result.needs_clarification) toast(result.question || 'Say the exact date and time.', 'info');
+    else { toast('Reminder scheduled', 'success'); await reload(); }
+  });
 
-  const active = reminders.filter(r => r.status === 'scheduled');
-  return <>
-    <PageHeader title="Reminders" description="Keep important things from slipping through the cracks." action={<Button variant="secondary" onClick={() => setShowSettings(v => !v)}><Settings2 size={16}/> Preferences</Button>} />
-    {error && <InlineError message={error}/>}
-    {showSettings && <Panel title="Reminder preferences" subtitle="Timezone, delivery channel and quiet hours"><form className="form-stack" onSubmit={saveSettings}><FieldRow><Select label="Timezone" value={settings.timezone} onChange={e => setSettings(v => ({ ...v, timezone: e.target.value }))}><option value="Asia/Karachi">Asia/Karachi</option><option value="UTC">UTC</option><option value="Asia/Dubai">Asia/Dubai</option><option value="Europe/London">Europe/London</option><option value="America/New_York">America/New_York</option></Select><Select label="Default channel" value={settings.default_channel} onChange={e => setSettings(v => ({ ...v, default_channel: e.target.value }))}><option value="desktop">Desktop</option><option value="in_app">In-app</option><option value="console">Console (development)</option></Select></FieldRow><label className="check-field"><input type="checkbox" checked={settings.quiet_hours_enabled} onChange={e => setSettings(v => ({ ...v, quiet_hours_enabled: e.target.checked }))}/> Enable quiet hours</label><FieldRow><Input label="Quiet hours start" type="time" value={settings.quiet_hours_start || ''} onChange={e => setSettings(v => ({ ...v, quiet_hours_start: e.target.value }))}/><Input label="Quiet hours end" type="time" value={settings.quiet_hours_end || ''} onChange={e => setSettings(v => ({ ...v, quiet_hours_end: e.target.value }))}/></FieldRow><Button type="submit">Save preferences</Button></form></Panel>}
-    <div className="content-two-column reminders-create-grid"><Panel title="Create with natural language" subtitle="Describe what you need and when"><form className="form-stack" onSubmit={createFromText}><Textarea label="Reminder request" rows={3} placeholder="Remind me to call the dentist tomorrow at 10 AM" value={naturalText} onChange={e => setNaturalText(e.target.value)} required/><Button type="submit" disabled={!naturalText.trim()}><SparkleIcon/> Understand and schedule</Button>{clarification && <div className="clarification-banner">{clarification}</div>}</form></Panel>
-      <Panel title="Create a precise reminder" subtitle="Choose an exact date and time"><form className="form-stack" onSubmit={createQuick}><Input label="Title" value={quick.title} onChange={e => setQuick(v => ({ ...v, title: e.target.value }))} placeholder="What should Daykeeper remind you?" required/><Input label="Date and time" type="datetime-local" value={quick.due} onChange={e => setQuick(v => ({ ...v, due: e.target.value }))} required/><Textarea label="Message (optional)" rows={2} value={quick.message} onChange={e => setQuick(v => ({ ...v, message: e.target.value }))}/><FieldRow><Select label="Repeat" value={quick.recurrence} onChange={e => setQuick(v => ({ ...v, recurrence: e.target.value }))}><option value="none">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option></Select><Select label="Delivery" value={settings.default_channel} onChange={e => setSettings(v => ({ ...v, default_channel: e.target.value }))}><option value="desktop">Desktop</option><option value="in_app">In-app</option><option value="console">Console</option></Select></FieldRow><Button type="submit" disabled={!quick.title.trim() || !quick.due}><Plus size={16}/> Create reminder</Button></form></Panel></div>
-    <Panel title="Your reminders" subtitle={`${active.length} scheduled · ${reminders.length} total`} action={<Button size="sm" variant="ghost" onClick={() => void load()}>Refresh</Button>}>
-      {loading ? <Loading/> : reminders.length ? <div className="reminder-grid">{reminders.map(item => <div className="reminder-card" key={item.id}><div className="reminder-top"><span className="list-icon blue-soft"><Bell size={17}/></span><Badge tone={item.status === 'scheduled' ? 'blue' : item.status === 'cancelled' ? 'red' : 'neutral'}>{item.status}</Badge></div><h3>{item.title}</h3>{item.message && <p>{item.message}</p>}<div className="reminder-date"><CalendarClock size={15}/>{formatDate(item.due_at)}</div><div className="reminder-meta"><span>{item.timezone}</span>{item.recurrence_rule && <span><Repeat2 size={13}/> {item.recurrence_rule.replaceAll(';', ' · ')}</span>}</div>{item.status === 'scheduled' && <div className="reminder-actions"><Button size="sm" variant="secondary" onClick={() => void snooze(item.id, 10)}><PauseCircle size={14}/> 10 min</Button><Button size="sm" variant="secondary" onClick={() => void updateDue(item)}>Reschedule</Button><Button size="sm" variant="ghost" onClick={() => void cancel(item.id)}><XCircle size={14}/></Button></div>}</div>)}</div> : <EmptyState icon={<Bell size={22}/>} title="No reminders yet" description="Create a precise reminder or describe it naturally to Daykeeper."/>}
-    </Panel>
-  </>;
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    const ok = await run(() => api.post('/api/reminders', {
+      title: draft.title, due_at: zonedToIso(draft.date, draft.time, zone), timezone: zone, channel: draft.channel, category: draft.category,
+      recurrence_rule: draft.recurrence ? `FREQ=${draft.recurrence};INTERVAL=1` : null,
+    }), 'Reminder saved');
+    if (ok) setDraft(d => ({ ...d, title: '' }));
+  }
+  const edit = (r: Reminder) => setForm({
+    title: 'Edit reminder', submit: 'Save reminder',
+    fields: [
+      { name: 'title', label: 'Title', value: r.title, required: true }, { name: 'message', label: 'Message', type: 'textarea', value: r.message || '' },
+      { name: 'category', label: 'Category', value: r.category, options: CATEGORIES.map(([c]) => [c, title(c)]) },
+      { name: 'channel', label: 'Notification channel', value: r.channel, options: CHANNELS },
+      { name: 'recurrence', label: 'Recurrence', value: frequency(r.recurrence_rule), options: RECURRENCE },
+    ],
+    onSubmit: v => run(() => api.patch(`/api/reminders/${r.id}`, { title: v.title, message: v.message || null, category: v.category, channel: v.channel, ...(v.recurrence !== frequency(r.recurrence_rule) ? { recurrence_rule: v.recurrence ? `FREQ=${v.recurrence};INTERVAL=1` : null } : {}) }), 'Reminder saved'),
+  });
+  const reschedule = (r: Reminder) => setForm({
+    title: 'Reschedule', submit: 'Reschedule', fields: [{ name: 'due', label: 'New date and time', type: 'datetime-local', value: localDateTimeInput(r.due_at), required: true }],
+    onSubmit: v => run(() => api.patch(`/api/reminders/${r.id}`, { due_at: isoFromLocal(v.due) }), 'Reminder rescheduled'),
+  });
+  const snooze = (r: Reminder) => setForm({
+    title: 'Snooze', submit: 'Snooze', fields: [{ name: 'minutes', label: 'Snooze for', options: [['10', '10 minutes'], ['30', '30 minutes'], ['60', '1 hour'], ['1440', '1 day']] }],
+    onSubmit: v => run(() => api.post(`/api/reminders/${r.id}/snooze`, { minutes: Number(v.minutes) }), 'Snoozed'),
+  });
+  const quiet = () => setForm({
+    title: 'Quiet hours', submit: 'Save quiet hours',
+    fields: [{ name: 'start', label: 'From', type: 'time', value: settings?.quiet_hours_start?.slice(0, 5) || '22:00', required: true }, { name: 'end', label: 'Until', type: 'time', value: settings?.quiet_hours_end?.slice(0, 5) || '07:00', required: true }],
+    onSubmit: v => run(() => api.patch('/api/reminders/settings', { quiet_hours_enabled: true, quiet_hours_start: v.start, quiet_hours_end: v.end }), 'Quiet hours saved'),
+  });
+
+  const segment = (name: 'recurrence' | 'channel', options: [string, string][]) => <div className="seg">{options.map(([v, l]) => <label key={l}><input type="radio" name={name} checked={draft[name] === v} onChange={() => setDraft(d => ({ ...d, [name]: v }))} /><span>{l}</span></label>)}</div>;
+
+  return <Shell title="Reminders">
+    <main className="prod">
+      <div className="ph">
+        <div><h1>My Reminders</h1><p className="sub">Never lose track of what matters.</p></div>
+        <div className="acts"><button className="create" onClick={() => void speak.toggle()}><Icon name="mic" />{speak.recording ? 'Stop and schedule' : 'Speak a Reminder'}</button></div>
+      </div>
+      {error && <p className="err">{error}</p>}
+      <div className="cards">
+        <Stat label="Upcoming" value={scheduled.length} sub={scheduled[0] ? `next ${formatTime(scheduled[0].due_at)}` : ''} icon="bell" />
+        <Stat label="Due Today" value={dueToday.length} sub={formatDay(new Date().toISOString())} icon="clock" />
+        <Stat label="Recurring" value={recurring.length} sub="active" icon="loop" />
+        <Stat label="Completed" value={completed.length} sub="delivered" icon="check" />
+      </div>
+      <div className="rg">
+        <Box title="REMINDER TIMELINE">
+          <div style={{ maxHeight: 560, overflow: 'auto' }}>
+            {timeline.map(r => {
+              const done = r.status === 'sent';
+              const soon = !done && Date.parse(r.due_at) - Date.now() < 3600_000;
+              const status = done ? 'Completed' : soon ? 'Due soon' : r.recurrence_rule ? 'Recurring' : 'Scheduled';
+              const actions: [string, IconName, () => void][] = [['Snooze', 'snooze', () => snooze(r)], ['Edit', 'note', () => edit(r)], ['Reschedule', 'calendar', () => reschedule(r)], ['Cancel', 'close', () => { if (window.confirm(`Cancel "${r.title}"?`)) void run(() => api.post(`/api/reminders/${r.id}/cancel`), 'Reminder cancelled'); }]];
+              return <div className={`tli ${r.id === next ? 'next' : ''}`} key={r.id}>
+                <div className="when">{formatTime(r.due_at)}<small>{dayKey(new Date(r.due_at)) === today ? 'Today' : formatDay(r.due_at)}</small></div>
+                <div className="node"><i /></div>
+                <div className="rc">
+                  <div><span className={done ? 'done' : ''}>{r.title}</span><span className={`pri ${soon ? 'md' : 'lo'}`} style={{ padding: '1px 9px', whiteSpace: 'nowrap' }}>{status}</span></div>
+                  <small>{title(r.category)}</small>
+                  {!done && <div className="ctr">{actions.map(([name, icon, fn]) => <button key={name} className={name === 'Cancel' ? 'x' : ''} aria-label={`${name}: ${r.title}`} title={name} onClick={fn}><Icon name={icon} size={13} />{r.id === next && name}</button>)}</div>}
+                </div>
+              </div>;
+            })}
+          </div>
+          {!timeline.length && <Empty>{loading ? 'Loading…' : 'No upcoming reminders.'}</Empty>}
+        </Box>
+        <div className="col">
+          <Box title="CATEGORIES">
+            {CATEGORIES.map(([c, color]) => <button key={c} className="cat link" style={{ width: '100%' }} aria-pressed={filter === c} onClick={() => setFilter(f => f === c ? '' : c)}><i style={{ background: color }} /><span>{title(c)}{filter === c ? ' (filtering)' : ''}</span><small>{scheduled.filter(r => r.category === c).length}</small></button>)}
+          </Box>
+          <Box title="RECURRING">
+            {recurring.map(r => <div className="rec" key={r.id}><span className="chip"><Icon name="loop" size={15} /></span><div>{r.title}<small>{title(frequency(r.recurrence_rule).toLowerCase())} · next {formatDay(r.due_at)}, {formatTime(r.due_at)}</small></div></div>)}
+            {!recurring.length && <Empty>No repeating reminders.</Empty>}
+          </Box>
+          <Box className="quiet">
+            <div className="legend" style={{ alignItems: 'center' }}><h2>QUIET HOURS</h2>
+              <button className="sw" role="switch" aria-label="Quiet hours" aria-checked={!!settings?.quiet_hours_enabled} style={{ opacity: settings?.quiet_hours_enabled ? 1 : .45 }}
+                onClick={() => settings?.quiet_hours_start ? void run(() => api.patch('/api/reminders/settings', { quiet_hours_enabled: !settings.quiet_hours_enabled })) : quiet()} /></div>
+            <button className="link" onClick={quiet}><p>{settings?.quiet_hours_start?.slice(0, 5) || '22:00'} – {settings?.quiet_hours_end?.slice(0, 5) || '07:00'}</p></button>
+            <small>{settings?.quiet_hours_enabled ? 'No notifications' : 'Off'} · {settings?.timezone}</small>
+          </Box>
+        </div>
+        <form className="box form" onSubmit={save}>
+          <h2>CREATE REMINDER</h2>
+          <div><label htmlFor="t">Reminder title</label><input id="t" type="text" required placeholder="What should I remind you about?" value={draft.title} onChange={set('title')} /></div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <div><label htmlFor="d">Date</label><input id="d" type="date" required min={localDateInput()} value={draft.date} onChange={set('date')} /></div>
+            <div><label htmlFor="h">Time</label><input id="h" type="time" required value={draft.time} onChange={set('time')} /></div>
+          </div>
+          <fieldset><legend>Recurrence</legend>{segment('recurrence', RECURRENCE)}</fieldset>
+          <fieldset><legend>Notification channel</legend>{segment('channel', CHANNELS)}</fieldset>
+          <div><label htmlFor="c">Category</label><select id="c" value={draft.category} onChange={set('category')}>{CATEGORIES.map(([c]) => <option key={c} value={c}>{title(c)}</option>)}</select></div>
+          <div><label htmlFor="z">Timezone</label><select id="z" value={zone} onChange={set('timezone')}>{[...new Set([zone, ...ZONES])].map(z => <option key={z}>{z}</option>)}</select></div>
+          <button className="create">Save Reminder</button>
+          <p className="say"><Icon name="mic" size={13} />Or say “Remind me tomorrow at 9”</p>
+        </form>
+      </div>
+    </main>
+    {form && <FormDialog spec={form} onClose={() => setForm(null)} />}
+  </Shell>;
 }
-function SparkleIcon() { return <Clock3 size={16}/>; }
