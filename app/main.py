@@ -5,6 +5,7 @@ import logging
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from app.api.document_routes import router as document_router
@@ -26,28 +27,60 @@ from app.api.goal_routes import router as goal_router
 from app.api.schedule_routes import router as schedule_router
 from app.api.daily_log_routes import router as daily_log_router
 from app.api.reminder_routes import router as reminder_router
+from app.api.knowledge_base_routes import router as knowledge_base_router
+from app.api.orchestration_routes import router as orchestration_router
+from app.api.research_routes import router as research_router
+from app.api.mcp_routes import router as mcp_router
+from app.api.approval_routes import router as approval_router
+from app.api.notification_routes import router as notification_router
+from app.api.voice_routes import router as voice_input_router
+from app.orchestration.checkpointer import create_postgres_checkpointer
+from app.orchestration.graph import build_orchestrator
 from app.services.reminder_scheduler import reminder_scheduler_loop
 configure_logging()
 logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Run the persistent reminder worker for the lifetime of the API."""
-    scheduler_task = asyncio.create_task(reminder_scheduler_loop())
-    app.state.reminder_scheduler_task = scheduler_task
+    """Start the reminder worker and durable LangGraph workflows."""
+    checkpoint_pool = None
+    scheduler_task = None
     try:
+        checkpoint_pool, checkpointer = create_postgres_checkpointer()
+        app.state.orchestrator = build_orchestrator(checkpointer)
+        app.state.checkpoint_pool = checkpoint_pool
+        scheduler_task = asyncio.create_task(reminder_scheduler_loop())
+        app.state.reminder_scheduler_task = scheduler_task
         yield
     finally:
-        scheduler_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await scheduler_task
+        if scheduler_task is not None:
+            scheduler_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await scheduler_task
+        if checkpoint_pool is not None:
+            checkpoint_pool.close()
 
 
 app = FastAPI(
     title="Daykeeper API",
-    description="Phase 1: text chat and local voice interaction.",
-    version="0.2.0",
+    description="Voice-first personal assistant with productivity, reminders, RAG, orchestration, and research automation.",
+    version="0.3.0",
     lifespan=lifespan,
+)
+
+# Allow the local Vite dashboard to call the API directly during development.
+# This is a local-origin allow-list, not an authentication boundary.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        "http://127.0.0.1:4173",
+        "http://localhost:4173",
+    ],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 app.include_router(document_router)
 app.include_router(note_router)
@@ -59,6 +92,13 @@ app.include_router(goal_router)
 app.include_router(schedule_router)
 app.include_router(daily_log_router)
 app.include_router(reminder_router)
+app.include_router(knowledge_base_router)
+app.include_router(orchestration_router)
+app.include_router(research_router)
+app.include_router(mcp_router)
+app.include_router(approval_router)
+app.include_router(notification_router)
+app.include_router(voice_input_router)
 @app.get("/")
 def root():
     """Simple welcome route."""
