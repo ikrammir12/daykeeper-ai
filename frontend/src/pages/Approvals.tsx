@@ -1,89 +1,130 @@
-import { FormEvent, useEffect, useState } from 'react';
-import { Activity, Bell, Check, CheckCheck, GitBranch, RefreshCw, ShieldCheck, X } from 'lucide-react';
-import { api, formatDate } from '../lib/api';
-import { Badge, Button, EmptyState, Input, InlineError, Loading, PageHeader, Panel, Textarea } from '../components/ui';
-import { useToast } from '../lib/toast';
+import { useEffect, useState } from 'react';
+import Shell from '../components/Shell';
+import { Box, Empty, FormDialog, FormSpec, Stat } from '../components/ui';
+import { api, formatDate, formatDay, formatTime } from '../lib/api';
+import { useAction, useData } from '../lib/data';
+import { Approval, isPending } from '../lib/types';
 
-type Approval = { id: number; title: string; description?: string; status: string; action_type: string; resource_type?: string; resource_id?: string; payload?: Record<string, unknown>; requested_at?: string; conversation_id?: number | null; thread_id?: string | null };
-type Notification = { id: number; title: string; message: string; category: string; is_read: boolean; created_at: string };
+type Event = { id: number; approval_id: number; event: string; created_at: string; title: string; decision?: string | null; status: string; error?: string | null };
 
-export default function ApprovalsPage() {
-  const toast = useToast();
-  const [tab, setTab] = useState<'approvals' | 'notifications' | 'workflow'>('approvals');
-  const [approvals, setApprovals] = useState<Approval[]>([]);
-  const [selected, setSelected] = useState<Approval | null>(null);
-  const [audit, setAudit] = useState<any[]>([]);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [graph, setGraph] = useState<any>(null);
-  const [conversationId, setConversationId] = useState('');
-  const [workflow, setWorkflow] = useState<any>(null);
-  const [mcpWorkflow, setMcpWorkflow] = useState<'memory' | 'productivity' | 'reminder' | 'research'>('productivity');
-  const [mcpTools, setMcpTools] = useState<any[]>([]);
-  const [mcpLoading, setMcpLoading] = useState(false);
-  const [mcpError, setMcpError] = useState('');
-  const [editPayload, setEditPayload] = useState('');
-  const [decisionNote, setDecisionNote] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState('');
+const ACTIONS: Record<string, { risk: [string, string]; workflow: string; service: string; consequence: string }> = {
+  delete_document: { risk: ['hi', 'High risk'], workflow: 'Knowledge cleanup', service: 'Documents', consequence: 'The document is permanently removed. This cannot be undone.' },
+  bulk_reschedule_reminders: { risk: ['md', 'Medium risk'], workflow: 'Reminder rescheduling', service: 'Reminders', consequence: 'Every listed reminder moves to its new time.' },
+  save_research_report: { risk: ['lo', 'Low risk'], workflow: 'Research', service: 'Notes and index', consequence: 'The draft is saved to your notes and added to your knowledge base.' },
+};
+const about = (a: Approval) => ACTIONS[a.action_type] || { risk: ['md', 'Review'] as [string, string], workflow: a.action_type.replaceAll('_', ' '), service: a.resource_type || 'Workspace', consequence: 'The proposed action is carried out as described.' };
+const words = (s: string) => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 
-  async function load() {
-    setLoading(true); setError('');
-    const results = await Promise.allSettled([api.get<any>('/api/approvals?limit=50'), api.get<any>('/api/notifications?limit=50'), api.get<any>('/api/orchestrator/graph', false)]);
-    if (results[0].status === 'fulfilled') setApprovals(results[0].value.approvals || []);
-    if (results[1].status === 'fulfilled') setNotifications(results[1].value.notifications || []);
-    if (results[2].status === 'fulfilled') setGraph(results[2].value);
-    const failures = results.filter(x => x.status === 'rejected');
-    if (failures.length === 3) setError('Could not load approvals, notifications or graph information.');
-    setLoading(false);
-  }
-  useEffect(() => { void load(); }, []);
+export default function Approvals() {
+  const { data, loading, error, reload } = useData<any>({ approvals: '/api/approvals?limit=100', audit: '/api/approvals/audit?limit=40' });
+  const run = useAction(reload);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [form, setForm] = useState<FormSpec | null>(null);
+  const [graphState, setGraphState] = useState<any>(null);
 
-  async function openApproval(item: Approval) {
-    setSelected(item); setAudit([]); setDecisionNote('');
-    setEditPayload(JSON.stringify(item.payload || {}, null, 2));
-    try { const [detail, history] = await Promise.all([api.get<Approval>(`/api/approvals/${item.id}`), api.get<any>(`/api/approvals/${item.id}/audit`)]); setSelected(detail); setEditPayload(JSON.stringify(detail.payload || {}, null, 2)); setAudit(history.events || []); }
-    catch (err) { toast(err instanceof Error ? err.message : 'Could not load approval details.', 'error'); }
-  }
-  async function decide(decision: 'approve' | 'reject' | 'edit_requested') {
-    if (!selected) return;
-    setWorking(true);
-    try { await api.post(`/api/approvals/${selected.id}/decision`, { decision, note: decisionNote || null }); toast(decision === 'approve' ? 'Action approved.' : decision === 'reject' ? 'Action rejected.' : 'Edit requested.', 'success'); await refreshSelected(selected.id); await load(); }
-    catch (err) { toast(err instanceof Error ? err.message : 'Could not record decision.', 'error'); }
-    finally { setWorking(false); }
-  }
-  async function saveEditedPayload(e: FormEvent) {
-    e.preventDefault(); if (!selected) return;
-    setWorking(true);
-    try { const payload = JSON.parse(editPayload); await api.patch(`/api/approvals/${selected.id}/edit`, { payload, note: decisionNote || 'Updated from the dashboard.' }); toast('Approval payload updated. It is ready for a new decision.', 'success'); await refreshSelected(selected.id); await load(); }
-    catch (err) { toast(err instanceof Error ? err.message : 'Invalid JSON or edit failed.', 'error'); }
-    finally { setWorking(false); }
-  }
-  async function refreshSelected(id: number) { const [detail, history] = await Promise.all([api.get<Approval>(`/api/approvals/${id}`), api.get<any>(`/api/approvals/${id}/audit`)]); setSelected(detail); setAudit(history.events || []); setEditPayload(JSON.stringify(detail.payload || {}, null, 2)); }
-  async function action(path: string, message: string) { if (!selected) return; setWorking(true); try { await api.post(`/api/approvals/${selected.id}/${path}`, {}); toast(message, 'success'); await refreshSelected(selected.id); await load(); } catch (err) { toast(err instanceof Error ? err.message : 'Action failed.', 'error'); } finally { setWorking(false); } }
-  async function markRead(id: number) { try { await api.post(`/api/notifications/${id}/read`, {}); setNotifications(current => current.map(n => n.id === id ? { ...n, is_read: true } : n)); } catch (err) { toast(err instanceof Error ? err.message : 'Could not mark notification read.', 'error'); } }
-  async function markAllRead() { try { await api.post('/api/notifications/read-all', {}); setNotifications(current => current.map(n => ({ ...n, is_read: true }))); toast('All notifications marked as read.', 'success'); } catch (err) { toast(err instanceof Error ? err.message : 'Could not update notifications.', 'error'); } }
-  async function inspectWorkflow(e: FormEvent) { e.preventDefault(); setWorking(true); try { const result = await api.get<any>(`/api/orchestrator/conversations/${Number(conversationId)}/state`); setWorkflow(result); } catch (err) { toast(err instanceof Error ? err.message : 'Could not inspect workflow.', 'error'); } finally { setWorking(false); } }
-  async function discoverMcpTools() {
-    setMcpLoading(true); setMcpError('');
-    try { const result = await api.get<any>(`/api/mcp/tools?workflow=${mcpWorkflow}`); setMcpTools(result.tools || []); }
-    catch (err) { setMcpTools([]); setMcpError(err instanceof Error ? err.message : 'MCP tool discovery failed.'); }
-    finally { setMcpLoading(false); }
-  }
-  useEffect(() => { if (tab === 'workflow') void discoverMcpTools(); }, [tab, mcpWorkflow]);
+  const approvals: Approval[] = data.approvals?.approvals || [];
+  const events: Event[] = data.audit?.events || [];
+  const pending = approvals.filter(isPending);
+  const count = (...statuses: string[]) => approvals.filter(a => statuses.includes(a.status)).length;
+  const running = count('approved', 'running', 'executing');
+  const approved = count('approved', 'completed');
+  const rejected = count('rejected', 'cancelled');
+  const selected = approvals.find(a => a.id === selectedId) || pending[0] || approvals[0];
 
-  const pending = approvals.filter(a => ['pending', 'edit_requested'].includes(a.status));
-  const past = approvals.filter(a => !['pending', 'edit_requested'].includes(a.status));
-  return <>
-    <PageHeader title="Approvals & activity" description="Review important actions, follow notification history and inspect LangGraph execution." action={<Button variant="secondary" onClick={() => void load()}><RefreshCw size={16}/> Refresh</Button>} />
-    {error && <InlineError message={error}/>}
-    <div className="section-tabs">{([['approvals','Approval inbox'],['notifications','Notifications'],['workflow','Workflow inspector']] as const).map(([key,label]) => <button key={key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}</div>
-    {loading ? <Loading/> : <>
-      {tab === 'approvals' && <div className="approval-layout"><div className="stack-gap"><Panel title="Waiting for you" subtitle={`${pending.length} pending decisions`}>{pending.length ? <div className="stack-list">{pending.map(item => <button className={`approval-list-item ${selected?.id === item.id ? 'active' : ''}`} key={item.id} onClick={() => void openApproval(item)}><div className="list-icon amber-soft"><ShieldCheck size={17}/></div><div className="list-main"><strong>{item.title}</strong><span>{item.action_type.replaceAll('_', ' ')} · #{item.id}</span></div><Badge tone="amber">{item.status.replaceAll('_',' ')}</Badge></button>)}</div> : <EmptyState icon={<CheckCheck size={22}/>} title="No pending approvals" description="Actions that require your decision will appear here."/>}</Panel><Panel title="Decision history" subtitle="Previously resolved requests">{past.length ? <div className="stack-list">{past.map(item => <button className={`approval-list-item ${selected?.id === item.id ? 'active' : ''}`} key={item.id} onClick={() => void openApproval(item)}><div className="list-icon green-soft"><CheckCircle2Icon/></div><div className="list-main"><strong>{item.title}</strong><span>#{item.id} · {item.action_type.replaceAll('_',' ')}</span></div><Badge tone={item.status === 'completed' || item.status === 'approved' ? 'green' : item.status === 'rejected' ? 'red' : 'neutral'}>{item.status}</Badge></button>)}</div> : <p className="muted">No completed decisions yet.</p>}</Panel></div>
-        <div className="stack-gap">{selected ? <><Panel title={selected.title} subtitle={`Approval #${selected.id} · ${selected.action_type.replaceAll('_',' ')}`} action={<Badge tone={selected.status === 'pending' || selected.status === 'edit_requested' ? 'amber' : 'green'}>{selected.status}</Badge>}><p className="approval-description">{selected.description || 'Review the action details before deciding.'}</p><div className="approval-detail-grid"><div><span>Resource</span><strong>{selected.resource_type || '—'} {selected.resource_id ? `#${selected.resource_id}` : ''}</strong></div><div><span>Conversation</span><strong>{selected.conversation_id || 'Not linked'}</strong></div><div><span>Requested</span><strong>{formatDate(selected.requested_at)}</strong></div></div><div className="payload-view"><strong>Proposed action payload</strong><pre>{JSON.stringify(selected.payload || {}, null, 2)}</pre></div>{['pending','edit_requested'].includes(selected.status) && <div className="form-stack approval-actions-form"><Textarea label="Decision note (optional)" rows={2} value={decisionNote} onChange={e => setDecisionNote(e.target.value)} placeholder="Add a note for the audit record"/><div className="button-row"><Button variant="success" disabled={working} onClick={() => void decide('approve')}><Check size={15}/> Approve</Button><Button variant="danger" disabled={working} onClick={() => void decide('reject')}><X size={15}/> Reject</Button><Button variant="secondary" disabled={working} onClick={() => void decide('edit_requested')}>Request edit</Button></div><form className="edit-payload-form" onSubmit={saveEditedPayload}><Textarea label="Edit proposed payload (JSON)" rows={5} value={editPayload} onChange={e => setEditPayload(e.target.value)}/><Button type="submit" variant="secondary" disabled={working}>Save edited payload</Button></form></div>}{selected.status === 'failed' && <Button variant="secondary" onClick={() => void action('retry','Action retry requested.')}>Retry action</Button>}{selected.status === 'pending' && <Button variant="ghost" onClick={() => void action('cancel','Approval cancelled.')}>Cancel request</Button>}</Panel><Panel title="Audit trail" subtitle="Recorded approval events">{audit.length ? <div className="timeline">{audit.map((event:any, index:number) => <div className="timeline-item" key={event.id || index}><span className="timeline-dot"/><div><strong>{String(event.event || event.action || 'Event').replaceAll('_',' ')}</strong><p>{formatDate(event.created_at || event.timestamp)} {event.details ? `· ${JSON.stringify(event.details)}` : ''}</p></div></div>)}</div> : <p className="muted">No audit entries returned.</p>}</Panel></> : <Panel><EmptyState icon={<ShieldCheck size={24}/>} title="Select an approval" description="Choose a pending or completed approval to inspect its action payload and audit trail."/></Panel>}</div></div>}
-      {tab === 'notifications' && <Panel title="Notification inbox" subtitle={`${notifications.filter(n => !n.is_read).length} unread notifications`} action={<Button size="sm" variant="secondary" onClick={() => void markAllRead()}><CheckCheck size={15}/> Mark all read</Button>}>{notifications.length ? <div className="notification-list">{notifications.map(n => <div className={`notification-row ${n.is_read ? 'read' : ''}`} key={n.id}><span className={`notification-mark ${n.is_read ? '' : 'notification-mark-unread'}`}/><div className="notification-row-body"><strong>{n.title}</strong><p>{n.message}</p><small>{formatDate(n.created_at)}</small></div><Badge>{n.category}</Badge>{!n.is_read && <Button size="sm" variant="ghost" onClick={() => void markRead(n.id)}>Mark read</Button>}</div>)}</div> : <EmptyState icon={<Bell size={22}/>} title="Inbox is empty" description="Your in-app notifications will appear here."/>}</Panel>}
-      {tab === 'workflow' && <div className="stack-gap"><div className="workflow-layout"><div className="stack-gap"><Panel title="Orchestrator graph" subtitle={graph?.name || 'Graph inspection endpoint'}>{graph ? <><div className="graph-nodes">{(graph.nodes || []).map((node:string) => <span className="graph-node" key={node}>{node}</span>)}</div><div className="graph-edge-list"><strong>{graph.edges?.length || 0} transitions</strong>{(graph.edges || []).map((edge:any,index:number) => <div key={index}><span>{edge.from}</span><span className="edge-arrow">→</span><span>{edge.to}</span></div>)}</div></> : <p className="muted">Graph structure is not available.</p>}</Panel></div><Panel title="Inspect a conversation run" subtitle="Checkpoint data is stored in PostgreSQL and associated with the conversation ID"><form className="form-stack" onSubmit={inspectWorkflow}><Input label="Conversation ID" type="number" min="1" value={conversationId} onChange={e => setConversationId(e.target.value)} placeholder="e.g. 12" required/><Button type="submit" disabled={working || !conversationId}><GitBranch size={16}/> Inspect execution state</Button></form>{workflow && <div className="workflow-state"><div className="workflow-state-header"><Badge tone="green">State loaded</Badge><span>Thread: {workflow.thread_id}</span></div><pre>{JSON.stringify(workflow, null, 2)}</pre></div>}</Panel></div><Panel title="MCP tool discovery" subtitle="Inspect only the tools approved for each Daykeeper workflow" action={<Badge tone={mcpError ? 'red' : 'green'}>{mcpError ? 'Unavailable' : `${mcpTools.length} tools`}</Badge>}><div className="mcp-discovery-toolbar"><label className="field"><span className="field-label">Workflow</span><select className="input select" value={mcpWorkflow} onChange={e => setMcpWorkflow(e.target.value as typeof mcpWorkflow)}><option value="memory">Memory</option><option value="productivity">Productivity</option><option value="reminder">Reminders</option><option value="research">Research</option></select></label><Button variant="secondary" size="sm" onClick={() => void discoverMcpTools()} disabled={mcpLoading}><RefreshCw size={14}/> {mcpLoading ? 'Discovering…' : 'Refresh tools'}</Button></div>{mcpError && <InlineError message={mcpError} />}{mcpLoading ? <Loading label="Discovering approved MCP tools…"/> : mcpTools.length ? <div className="mcp-tool-grid">{mcpTools.map(tool => <article className="mcp-tool-card" key={tool.name}><div><strong>{tool.name}</strong><Badge tone="blue">Approved</Badge></div><p>{tool.description || 'No description provided.'}</p><details><summary>Input schema</summary><pre>{JSON.stringify(tool.input_schema || {}, null, 2)}</pre></details></article>)}</div> : !mcpError ? <EmptyState title="No tools discovered" description="No tools are currently exposed for this workflow."/> : null}</Panel></div>}
-    </>}
-  </>;
+  useEffect(() => {
+    setGraphState(null);
+    if (!selected?.conversation_id) return;
+    let live = true;
+    api.get<any>(`/api/orchestrator/conversations/${selected.conversation_id}/state`).then(v => live && setGraphState(v)).catch(() => undefined);
+    return () => { live = false; };
+  }, [selected?.id]);
+
+  const decide = (a: Approval, decision: 'approve' | 'reject') => {
+    if (decision === 'approve' && about(a).risk[0] === 'hi' && !window.confirm(`${a.title}\n\n${about(a).consequence}`)) return;
+    void run(() => api.post(`/api/approvals/${a.id}/decision`, { decision, note: null }), decision === 'approve' ? 'Approved' : 'Rejected');
+  };
+  const edit = (a: Approval) => setForm({
+    title: 'Edit request', submit: 'Save request',
+    fields: [{ name: 'payload', label: 'Proposed action (JSON)', type: 'textarea', value: JSON.stringify(a.payload || {}, null, 2), required: true }, { name: 'note', label: 'Note for the audit record' }],
+    onSubmit: v => run(async () => { await api.patch(`/api/approvals/${a.id}/edit`, { payload: JSON.parse(v.payload), note: v.note || null }); }, 'Request updated'),
+  });
+  const act = (a: Approval, path: 'retry' | 'cancel', done: string) => void run(() => api.post(`/api/approvals/${a.id}/${path}`, {}), done);
+
+  const status = selected?.status || '';
+  const waiting = selected ? isPending(selected) : false;
+  const nodes: [string, string, string][] = !selected ? [] : [
+    ['Request intake', selected.conversation_id ? `Conversation ${selected.conversation_id}` : 'Workspace action', 'done'],
+    ['Classification', words(graphState?.state?.intent || selected.action_type), 'done'],
+    ['Selected service', about(selected).service, 'done'],
+    ['MCP tool invocation', !graphState ? 'Not used for this action' : waiting ? 'Waiting for approval' : words(status), waiting ? 'hold' : graphState ? 'done' : 'todo'],
+    ['Final response', status === 'completed' ? graphState?.state?.response?.slice(0, 40) || 'Completed' : ['rejected', 'cancelled', 'failed'].includes(status) ? words(status) : 'Not started', status === 'completed' ? 'done' : 'todo'],
+  ];
+
+  return <Shell title="Approvals" className="ap">
+    <main className="prod kb">
+      <div className="ph"><div><h1>Approvals &amp; Activity</h1><p className="sub">You stay in control. Daykeeper handles the work.</p></div></div>
+      {error && <p className="err">{error}</p>}
+      <div className="cards">
+        <Stat label="Pending Approvals" value={pending.length} sub="waiting for you" icon="clock" />
+        <Stat label="Approved Actions" value={approved} sub="recorded" icon="check" />
+        <Stat label="Rejected Actions" value={rejected} sub="recorded" icon="close" />
+        <Stat label="Active Workflows" value={running + pending.length} sub={`${running} running · ${pending.length} paused`} icon="flow" />
+      </div>
+      <div className="aq">
+        <Box title="PENDING APPROVAL QUEUE">
+          <div className="scroll" style={{ maxHeight: 320 }}>{pending.map(a => <div className={`ask ${a.id === selected?.id ? 'on' : ''}`} key={a.id}>
+            <div><button className="link" onClick={() => setSelectedId(a.id)}><strong>{a.title}</strong></button><span className={`pri ${about(a).risk[0]}`} style={{ padding: '1px 9px', whiteSpace: 'nowrap' }}>{about(a).risk[1]}</span></div>
+            <small>Why: {a.description || about(a).consequence}</small>
+            <div><small>{formatDay(a.requested_at)} · {about(a).workflow}</small><span>
+              <button className="btn yes" onClick={() => decide(a, 'approve')}>Approve</button>{' '}<button className="btn no" onClick={() => decide(a, 'reject')}>Reject</button>{' '}<button className="btn" onClick={() => edit(a)}>Edit</button></span></div>
+          </div>)}</div>
+          {!pending.length && <Empty>{loading ? 'Loading…' : 'Nothing is waiting for you.'}</Empty>}
+        </Box>
+        <div className="col" style={{ gap: 10 }}>
+          <Box title="ACTIVITY TIMELINE">
+            {events.slice(0, 5).map(e => <div className="act" key={e.id}><small>{formatTime(e.created_at)}</small><span>{words(e.event)}: {e.title.slice(0, 34)}</span></div>)}
+            {!events.length && <Empty>Actions appear here as they happen.</Empty>}
+          </Box>
+          <Box title="WORKFLOW MONITOR">
+            <div className="wf">{([['● Running', running, '#67E8F9'], ['Ⅱ Paused for approval', pending.length, '#FCD34D'], ['✓ Completed', count('completed'), '#6EE7B7'], ['✕ Rejected', rejected, '#FDA4AF'], ['! Failed', count('failed'), '#FB923C']] as const).map(([name, n, color]) => <span key={name} style={{ color, borderColor: color }}>{name} {n}</span>)}</div>
+          </Box>
+        </div>
+      </div>
+      <Box title="AUDIT HISTORY">
+        <div className="au th"><span>Action</span><span>Decision</span><span>Time</span><span>Result</span></div>
+        <div className="scroll" style={{ maxHeight: 130 }}>{approvals.filter(a => !isPending(a)).map(a => {
+          const last = events.find(e => e.approval_id === a.id);
+          return <div className="au" key={a.id}><button className="link" onClick={() => setSelectedId(a.id)}>{a.title}</button>
+            <span style={{ color: ['rejected', 'cancelled'].includes(a.status) ? '#FDA4AF' : '#6EE7B7' }}>{['rejected', 'cancelled'].includes(a.status) ? words(a.status) : 'Approved'}</span>
+            <small>{formatDate(last?.created_at || a.requested_at)}</small>
+            <small>{a.status === 'completed' ? 'Succeeded' : a.status === 'failed' ? `Failed${last?.error ? ` · ${last.error}` : ''}` : ['rejected', 'cancelled'].includes(a.status) ? 'Not executed' : words(a.status)}</small></div>;
+        })}</div>
+        {!approvals.some(a => !isPending(a)) && <Empty>No decisions yet.</Empty>}
+      </Box>
+      <Box title={selected ? `WORKFLOW INSPECTOR · ${selected.title.toUpperCase().slice(0, 60)}` : 'WORKFLOW INSPECTOR'}>
+        <div className="flow">{nodes.map(([name, value, state]) => <div key={name} className={`nd ${state === 'hold' ? 'hold' : state === 'todo' ? 'todo' : ''}`}><small>{state === 'done' ? '✓' : state === 'hold' ? 'Ⅱ' : '○'} {name}</small>{value}</div>)}</div>
+        {!selected && <Empty>Select a request to follow its path.</Empty>}
+        {graphState && <details><summary><small>Raw execution state</small></summary><pre className="md">{JSON.stringify(graphState, null, 2)}</pre></details>}
+      </Box>
+    </main>
+    <aside aria-label="Approval details">
+      <h2>APPROVAL DETAIL</h2>
+      {!selected ? <Empty>No request selected.</Empty> : <>
+        <h3>{selected.title}</h3>
+        <p>{selected.description}</p>
+        <h2 style={{ marginTop: 14 }}>AFFECTED RECORDS</h2>
+        <div className="mail"><p style={{ overflowWrap: 'anywhere' }}><span className="muted">Record</span> {words(selected.resource_type || 'workspace')} {selected.resource_id}</p>
+          <pre className="md" style={{ maxHeight: 150, whiteSpace: 'pre-wrap' }}>{JSON.stringify(selected.payload || {}, null, 2)}</pre></div>
+        <h2>BEFORE YOU APPROVE</h2>
+        <div className="note"><p>{about(selected).consequence}</p></div>
+        {waiting ? <div className="dec">
+          <button className="btn yes" onClick={() => decide(selected, 'approve')}>Approve</button>
+          <button className="btn no" onClick={() => decide(selected, 'reject')}>Reject</button>
+          <button className="btn wide" onClick={() => edit(selected)}>Edit request</button>
+          <button className="btn wide" onClick={() => act(selected, 'cancel', 'Request cancelled')}>Cancel request</button>
+        </div> : <><p>Status: <strong>{words(selected.status)}</strong></p>{selected.status === 'failed' && <button className="btn yes" onClick={() => act(selected, 'retry', 'Retrying')}>Retry action</button>}</>}
+      </>}
+    </aside>
+    {form && <FormDialog spec={form} onClose={() => setForm(null)} />}
+  </Shell>;
 }
-function CheckCircle2Icon() { return <CheckCheck size={17}/>; }
