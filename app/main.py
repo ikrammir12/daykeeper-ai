@@ -34,6 +34,7 @@ from app.api.mcp_routes import router as mcp_router
 from app.api.approval_routes import router as approval_router
 from app.api.notification_routes import router as notification_router
 from app.api.voice_routes import router as voice_input_router
+from app.api.workspace_routes import router as workspace_router
 from app.orchestration.checkpointer import create_postgres_checkpointer
 from app.orchestration.graph import build_orchestrator
 from app.services.reminder_scheduler import reminder_scheduler_loop
@@ -99,6 +100,7 @@ app.include_router(mcp_router)
 app.include_router(approval_router)
 app.include_router(notification_router)
 app.include_router(voice_input_router)
+app.include_router(workspace_router)
 @app.get("/")
 def root():
     """Simple welcome route."""

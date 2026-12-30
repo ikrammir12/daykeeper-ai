@@ -1,4 +1,5 @@
 # Register all models with SQLAlchemy metadata
+from app.models.user_preferences import UserPreferences  # noqa: F401
 from app.models.user import User
 from app.models.document import Document
 from app.models.note import Note

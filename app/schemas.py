@@ -237,6 +237,8 @@ class TaskCreateRequest(BaseModel):
 
 
 class TaskUpdateRequest(BaseModel):
+    progress: int | None = Field(default=None, ge=0, le=100)
+    status: Literal["pending", "in_progress", "completed"] | None = None
     title: str | None = Field(default=None, max_length=200)
     description: str | None = None
     due_at: datetime | None = None
@@ -391,12 +393,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class ReminderCreateRequest(BaseModel):
+    category: Literal["personal", "study", "work", "health", "other"] = "other"
     title: str = Field(min_length=1, max_length=200)
     due_at: datetime
     message: str | None = None
     timezone: str | None = None
     recurrence_rule: str | None = None
-    channel: Literal["desktop", "console", "in_app"] | None = None
+    channel: Literal["desktop", "console", "in_app", "voice", "email"] | None = None
 
     @field_validator("title")
     @classmethod
@@ -426,12 +429,13 @@ class ReminderCreateRequest(BaseModel):
 
 
 class ReminderUpdateRequest(BaseModel):
+    category: Literal["personal", "study", "work", "health", "other"] | None = None
     title: str | None = Field(default=None, min_length=1, max_length=200)
     message: str | None = None
     due_at: datetime | None = None
     timezone: str | None = None
     recurrence_rule: str | None = None
-    channel: Literal["desktop", "console", "in_app"] | None = None
+    channel: Literal["desktop", "console", "in_app", "voice", "email"] | None = None
 
     @field_validator("title")
     @classmethod
@@ -480,7 +484,7 @@ class ReminderSnoozeRequest(BaseModel):
 
 class ReminderSettingsUpdateRequest(BaseModel):
     timezone: str | None = None
-    default_channel: Literal["desktop", "console", "in_app"] | None = None
+    default_channel: Literal["desktop", "console", "in_app", "voice", "email"] | None = None
     quiet_hours_enabled: bool | None = None
     quiet_hours_start: time | None = None
     quiet_hours_end: time | None = None
