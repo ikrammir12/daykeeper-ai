@@ -17,8 +17,10 @@ from app.services.reminder_time import (
 )
 
 
-SUPPORTED_CHANNELS = {"desktop", "console", "in_app"}
+SUPPORTED_CHANNELS = {"desktop", "console", "in_app", "voice", "email"}
 
+
+from app.services.notification_service import email_configured
 
 class ReminderNotFoundError(Exception):
     pass
@@ -50,12 +52,16 @@ class ReminderService:
         timezone: str | None = None,
         recurrence_rule: str | None = None,
         channel: str | None = None,
+        category: str = "other",
     ) -> Reminder:
         settings = ReminderService.get_or_create_settings(db, owner_id)
         timezone_name = validate_timezone(timezone or settings.timezone or DEFAULT_TIMEZONE)
         selected_channel = channel or settings.default_channel
         if selected_channel not in SUPPORTED_CHANNELS:
             raise ValueError("channel must be 'desktop', 'console', or 'in_app'")
+
+        if selected_channel == "email" and not email_configured():
+            raise ValueError("Email is not set up. Add SMTP_HOST and SMTP_FROM to .env.")
 
         require_aware(due_at, "due_at")
         anchor_day = due_at.astimezone(ZoneInfo(timezone_name)).day
@@ -72,6 +78,7 @@ class ReminderService:
             recurrence_rule=normalized_rule,
             status="scheduled",
             channel=selected_channel,
+            category=category,
         )
         return ReminderRepository.create(db, reminder)
 
@@ -95,7 +102,7 @@ class ReminderService:
     ) -> Reminder:
         current_reminder = ReminderService.get_reminder(db, reminder_id, owner_id)
         # Null is allowed only for nullable fields such as message and recurrence_rule.
-        for field in ("title", "due_at", "timezone", "channel"):
+        for field in ("title", "due_at", "timezone", "channel", "category"):
             if field in updates and updates[field] is None:
                 updates.pop(field)
         if "due_at" in updates and updates["due_at"] is not None:
@@ -103,6 +110,8 @@ class ReminderService:
             updates["due_at"] = updates["due_at"].astimezone(UTC)
             updates["status"] = "scheduled"
             updates["sent_at"] = None
+        if updates.get("channel") == "email" and not email_configured():
+            raise ValueError("Email is not set up. Add SMTP_HOST and SMTP_FROM to .env.")
         if "timezone" in updates and updates["timezone"] is not None:
             validate_timezone(updates["timezone"])
         if "recurrence_rule" in updates:

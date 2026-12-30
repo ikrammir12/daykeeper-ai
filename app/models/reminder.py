@@ -50,6 +50,7 @@ class Reminder(Base):
         nullable=True
     )
 
+    category: Mapped[str] = mapped_column(String(20), default="other", server_default="other", nullable=False)
     # scheduled, sent, failed, cancelled
     status: Mapped[str] = mapped_column(
         String(30),

@@ -29,6 +29,7 @@ def reminder_response(reminder):
         "recurrence_rule": reminder.recurrence_rule,
         "status": reminder.status,
         "channel": reminder.channel,
+        "category": reminder.category,
         "sent_at": reminder.sent_at,
         "created_at": reminder.created_at,
         "updated_at": reminder.updated_at,

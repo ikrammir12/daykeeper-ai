@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app.db.session import SessionLocal
 from app.models.notification_delivery import NotificationDelivery
 from app.models.reminder import Reminder
+from app.models.user import User
 from app.models.reminder_settings import ReminderSettings
 from app.models.notification_preferences import NotificationPreferences
 from app.models.in_app_notification import InAppNotification
@@ -170,6 +171,8 @@ def _deliver_claim(reminder_id: int, delivery_id: int) -> None:
         title = reminder.title
         message = reminder.message or reminder.title
         channel = delivery.channel
+        user = db.get(User, reminder.owner_id) if channel == "email" else None
+        recipient = user.email if user else None
         preferences = db.execute(
             select(NotificationPreferences).where(
                 NotificationPreferences.owner_id == reminder.owner_id
@@ -179,7 +182,7 @@ def _deliver_claim(reminder_id: int, delivery_id: int) -> None:
             preferences is None
             or (preferences.notifications_enabled and preferences.reminders_enabled)
         )
-        if channel == "in_app" and preferences is not None:
+        if channel in ("in_app", "voice") and preferences is not None:
             allowed = allowed and preferences.in_app_enabled
 
         if not allowed:
@@ -199,13 +202,13 @@ def _deliver_claim(reminder_id: int, delivery_id: int) -> None:
             db.commit()
             return
 
-        if channel == "in_app":
+        if channel in ("in_app", "voice"):
             db.add(InAppNotification(
                 owner_id=reminder.owner_id,
                 category="reminders",
                 title=title[:200],
                 message=message,
-                related_type="reminder",
+                related_type="voice_reminder" if channel == "voice" else "reminder",
                 related_id=str(reminder.id),
             ))
             now = datetime.now(UTC)
@@ -231,7 +234,10 @@ def _deliver_claim(reminder_id: int, delivery_id: int) -> None:
         db.close()
 
     try:
-        NotificationService.deliver(title, message, channel)
+        if channel == "email":
+            NotificationService.deliver(title, message, channel, recipient)
+        else:
+            NotificationService.deliver(title, message, channel)
     except Exception as error:
         failure_db = SessionLocal()
         try:
