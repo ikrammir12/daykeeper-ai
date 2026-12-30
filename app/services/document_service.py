@@ -42,6 +42,15 @@ ALLOWED_TYPES = {
 
 
 # Define DocumentService class
+def _count_pdf_pages(path) -> int | None:
+    try:
+        from pypdf import PdfReader
+
+        return len(PdfReader(path).pages)
+    except Exception:
+        return None
+
+
 class DocumentService:
 
     
@@ -214,7 +223,8 @@ class DocumentService:
             original_filename=original_filename[:100],
             storage_path=relative_path,
             content_type=expected_content_type,
-            size_bytes=file_size
+            size_bytes=file_size,
+            page_count=_count_pdf_pages(destination) if extension == ".pdf" else None,
         )
 
         try:

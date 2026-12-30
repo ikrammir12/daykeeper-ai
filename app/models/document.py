@@ -26,6 +26,8 @@ class Document(Base):
     size_bytes : Mapped[int] = mapped_column(
         nullable=False
     )
+    page_count: Mapped[int | None] = mapped_column(nullable=True)
+    indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at : Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

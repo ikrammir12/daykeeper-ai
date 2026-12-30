@@ -41,7 +41,10 @@ async def upload_document(
         "id": document.id,
         "filename": document.original_filename,
         "size_bytes": document.size_bytes,
-        "content_type": document.content_type
+        "content_type": document.content_type,
+        "page_count": document.page_count,
+        "indexed_at": document.indexed_at,
+        "created_at": document.created_at
     }
 
 
@@ -67,7 +70,10 @@ def get_all_documents(
                 "id": document.id,
                 "filename": document.original_filename,
                 "size_bytes": document.size_bytes,
-                "content_type": document.content_type
+                "content_type": document.content_type,
+                "page_count": document.page_count,
+                "indexed_at": document.indexed_at,
+                "created_at": document.created_at
             }
             for document in documents
         ]
@@ -95,7 +101,10 @@ def get_single_document(
         "owner_id": document.owner_id,
         "filename": document.original_filename,
         "size_bytes": document.size_bytes,
-        "content_type": document.content_type
+        "content_type": document.content_type,
+        "page_count": document.page_count,
+        "indexed_at": document.indexed_at,
+        "created_at": document.created_at
     }
 
 
