@@ -13,7 +13,8 @@ from app.services.conversation_service import ConversationService
 # Import request schemas
 from app.schemas import (
     ConversationCreateRequest,
-    ConversationUpdateRequest
+    ConversationUpdateRequest,
+    ConversationKnowledgeBaseRequest,
 )
 
 
@@ -65,7 +66,8 @@ def get_all_conversations(
                 "id": conversation.id,
                 "title": conversation.title,
                 "created_at": conversation.created_at,
-                "updated_at": conversation.updated_at
+                "updated_at": conversation.updated_at,
+                "include_in_knowledge_base": conversation.include_in_knowledge_base
             }
             for conversation in conversations
         ]
@@ -91,7 +93,8 @@ def get_single_conversation(
         "owner_id": conversation.owner_id,
         "title": conversation.title,
         "created_at": conversation.created_at,
-        "updated_at": conversation.updated_at
+        "updated_at": conversation.updated_at,
+        "include_in_knowledge_base": conversation.include_in_knowledge_base
     }
 
 
@@ -135,4 +138,31 @@ def delete_conversation(
     return {
         "message": "Conversation deleted successfully",
         "conversation_id": conversation_id
+    }
+
+# Select or remove a conversation from the personal knowledge base.
+@router.patch("/{conversation_id}/knowledge-base")
+def set_conversation_knowledge_base(
+    conversation_id: int,
+    owner_id: int,
+    request: ConversationKnowledgeBaseRequest,
+    db: Session = Depends(get_db),
+):
+    conversation = ConversationService.get_conversation(
+        db=db,
+        conversation_id=conversation_id,
+        owner_id=owner_id,
+    )
+    conversation.include_in_knowledge_base = request.include_in_knowledge_base
+    db.commit()
+    db.refresh(conversation)
+
+    return {
+        "message": (
+            "Conversation selected for knowledge base. Re-index to include it."
+            if conversation.include_in_knowledge_base
+            else "Conversation removed from knowledge base. Re-index to remove its chunks."
+        ),
+        "conversation_id": conversation.id,
+        "include_in_knowledge_base": conversation.include_in_knowledge_base,
     }

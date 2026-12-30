@@ -1,6 +1,6 @@
 
 # Import SQLAlchemy column types and foreign key support
-from sqlalchemy import String, ForeignKey, DateTime, func
+from sqlalchemy import String, ForeignKey, DateTime, func, Boolean, text
 
 # Import ORM typing tools
 from sqlalchemy.orm import Mapped, mapped_column
@@ -31,6 +31,14 @@ class ConversationSession(Base):
     title: Mapped[str | None] = mapped_column(
         String(200),
         nullable=True
+    )
+
+    # Only conversations explicitly selected by the user are indexed for RAG.
+    include_in_knowledge_base: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
     )
 
     # Timestamp when conversation started
